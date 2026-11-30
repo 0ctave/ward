@@ -139,11 +139,12 @@ class Engine:
                 os.chmod(base, 0o700)                 # face frames: keep the folder owner-only
             except OSError:
                 pass
-            n = len([p for p in base.glob("attempt-*") if p.is_dir()])
-            if n >= RECORD_CAP:
-                self.say(f"record: {rec_dir} already holds {n} attempts (cap {RECORD_CAP}) — not recording")
+            idxs = [int(p.name[8:]) for p in base.glob("attempt-*") if p.is_dir() and p.name[8:].isdigit()]
+            if len(idxs) >= RECORD_CAP:
+                self.say(f"record: {rec_dir} already holds {len(idxs)} attempts (cap {RECORD_CAP}) — not recording")
                 return None
-            rec = Recorder(base / f"attempt-{n:02d}")
+            nxt = max(idxs) + 1 if idxs else 0            # next free index, not a count — a gap must not overwrite
+            rec = Recorder(base / f"attempt-{nxt:02d}")
             self.say(f"record: saving this attempt to {rec.dir}")
             return rec
         except Exception:
@@ -327,6 +328,9 @@ class Engine:
                     if spoof.voter == shadow.NAME and self._shadow_retries < 1:
                         self._shadow_retries += 1
                         self._shadow_done = None               # force a fresh shadow test on a later set
+                        # drop the forgiven FAIL from last_votes: if the attempt then times out before
+                        # another decision, it must NOT log spoof:shadow (which would feed the lockout)
+                        last_votes = [v for v in votes if not (v.voter == shadow.NAME and v.result == Result.FAIL)]
                         self.say("shadow FAIL — re-testing once before ending")
                         continue
                     # sticky: a spoof signal ends the attempt — probing angles until one frame slips
@@ -567,24 +571,33 @@ class Engine:
         return devices if spectra is None else {s: p for s, p in devices.items() if s in spectra}
 
     @staticmethod
-    def _need_strong(pol, primary, devices, deciding, deciding_gate, strong_ran) -> bool:
-        """P4: does this accept require a STRONG liveness voter (shadow/cnn) rather than motion
-        alone? True when the policy already demands it (strict); OR `primary` has FLIPPED to RGB —
-        an IR device is present but its face went dark, and the flip drops the RGB-agreement second
-        factor (auth §DESIGN 10); OR the recognition distance is within STRONG_MARGIN of the deciding
-        gate AND a strong voter actually ran. The last clause is gated on `strong_ran` so a
-        strong-less profile (no emitter/CNN) is never locked out — fail-open stays intact; the flip
-        is rare, so it requires strong unconditionally. A plain RGB-only machine (no IR device at
-        all) is NOT a flip — there RGB-primary is simply the baseline.
+    def _low_confidence(primary, devices, deciding, deciding_gate) -> bool:
+        """P4: is this a LOW-CONFIDENCE accept — one whose recognition we should not let motion alone
+        carry? True when the distance is within STRONG_MARGIN of the deciding gate (a near-gate
+        match), or when `primary` has FLIPPED to RGB (an IR device is present but its face went dark;
+        the flip drops the RGB-agreement second factor, auth §DESIGN 10). A plain RGB-only machine
+        (no IR device at all) is NOT a flip — there RGB-primary is simply the baseline."""
+        if primary == "rgb" and "ir" in devices:
+            return True
+        return deciding is not None and deciding > deciding_gate - STRONG_MARGIN
+
+    @staticmethod
+    def _spoof_backed(votes, low_confidence) -> bool:
+        """P4: a low-confidence accept (see _low_confidence) must be carried by a real anti-spoof
+        voter — a SPOOF_VOTERS (cross/shadow/cnn) PASS — not by `motion` alone. Returns False (→ fall
+        to the password) only when the accept is low-confidence AND an anti-spoof voter actually ran
+        but none PASSED. Note SPOOF_VOTERS includes `cross`, the primary night-unlock liveness, so a
+        legitimate cross-carried marginal IR/dim unlock is NOT regressed; only motion-only (or
+        no-anti-spoof) marginal accepts are blocked. If no anti-spoof voter is wired at all (a
+        motion-only profile) nothing is required — fail-open stays intact.
 
         From the attempt log: motion-only carried 14% of accepts, many at a near-gate distance, and
         the RGB-primary flip (though only ~1% of accepts) skips the second factor on the weakest gate."""
-        if pol.get("need_strong_voter"):
+        if not low_confidence:
             return True
-        if primary == "rgb" and "ir" in devices:
-            return True
-        near_gate = deciding is not None and deciding > deciding_gate - STRONG_MARGIN
-        return bool(near_gate and strong_ran)
+        present = any(v.voter in polmod.SPOOF_VOTERS for v in votes)
+        passed = any(v.result == Result.PASS and v.voter in polmod.SPOOF_VOTERS for v in votes)
+        return passed or not present
 
     @staticmethod
     def _accept_votes(votes, required_votes, need_strong, require_when_available) -> bool:
@@ -633,11 +646,13 @@ class Engine:
             return None   # keep collecting; a later frame may match
 
         votes = self._liveness(st, obs, devices, live)
-        strong_ran = any(v.voter in polmod.STRONG_VOTERS for v in votes)
-        deciding_gate = rec["certainty"] if primary == "ir" else rec["rgb_certainty"]
-        need_strong = self._need_strong(pol, primary, devices, dists.get(primary), deciding_gate, strong_ran)
-        ok = self._accept_votes(votes, live["required_votes"], need_strong,
+        ok = self._accept_votes(votes, live["required_votes"], pol.get("need_strong_voter"),
                                 live["require_liveness_when_available"])
+        # P4: a low-confidence accept (near-gate match, or an IR→RGB flip) must be carried by a real
+        # anti-spoof voter (cross/shadow/cnn), not motion alone — see _low_confidence / _spoof_backed.
+        deciding_gate = rec["certainty"] if primary == "ir" else rec["rgb_certainty"]
+        if ok and not self._spoof_backed(votes, self._low_confidence(primary, devices, dists.get(primary), deciding_gate)):
+            ok = False
         self.say("recognised " + " ".join(f"{k}={v:.2f}" for k, v in dists.items() if v is not None)
                  + " votes=" + ",".join(f"{v}({v.reason})" for v in votes) + f" → {'ACCEPT' if ok else 'hold'}")
         return ok, votes, dists

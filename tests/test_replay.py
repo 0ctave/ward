@@ -105,6 +105,16 @@ class RecordAttempts(unittest.TestCase):
         # and it is replayable through the same engine
         self.assertTrue(replay.ReplayCapture(a0).read_set())
 
+    def test_records_at_boundary_and_does_not_fill_gaps(self):
+        from ward.engine.auth import RECORD_CAP
+        self._store("gapuser")
+        recdir = Path(tempfile.mkdtemp()) / "rec"
+        for i in [0, 1, 2, 3, 5, 6, 7, 8, 9]:                  # 9 dirs (< cap), max index 9, a gap at 04
+            (recdir / f"attempt-{i:02d}").mkdir(parents=True)
+        self._run(recdir, "gapuser")
+        self.assertTrue((recdir / "attempt-10" / "index.json").exists())   # next index = max+1, records
+        self.assertFalse((recdir / "attempt-04").exists())                 # the gap is NOT overwritten/filled
+
     def test_self_caps_at_RECORD_CAP(self):
         from ward.engine.auth import RECORD_CAP
         self._store("capuser")
