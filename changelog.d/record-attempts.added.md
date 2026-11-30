@@ -1,0 +1,1 @@
+- `behaviour.record_dir` (and `ward auth --record DIR`) saves each unlock attempt's frame sets to disk for offline replay and analysis, self-capped at 10 attempts, owner-only, and fully fail-open (recording never affects an unlock). Replay a captured attempt with `ward auth --replay <dir>/attempt-NN`.

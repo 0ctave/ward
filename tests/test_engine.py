@@ -180,6 +180,29 @@ class AcceptVotesTests(unittest.TestCase):
                 self.assertEqual(Engine._accept_votes(votes, req, strong, require), expected)
 
 
+class NeedStrongTests(unittest.TestCase):
+    """P4: Engine._need_strong — when a low-confidence accept must be carried by a STRONG voter.
+    GATE = 0.45 here, so near_gate = distance > 0.42 (STRONG_MARGIN 0.03)."""
+
+    def test_table(self):
+        from ward.engine.auth import Engine
+        G = 0.45
+        cases = [
+            # (name, pol, primary, devices, deciding, strong_ran, expected)
+            ("strict always needs strong",            {"need_strong_voter": True}, "ir",  {"ir": 1},           0.20, False, True),
+            ("confident IR match needs no strong",    {},                          "ir",  {"ir": 1, "rgb": 1}, 0.30, True,  False),
+            ("near-gate IR + strong ran -> strong",   {},                          "ir",  {"ir": 1},           0.44, True,  True),
+            ("near-gate IR, no strong ran -> open",   {},                          "ir",  {"ir": 1},           0.44, False, False),
+            ("flip to RGB (IR present) -> strong",    {},                          "rgb", {"ir": 1, "rgb": 1}, 0.20, False, True),
+            ("plain RGB-only machine is no flip",     {},                          "rgb", {"rgb": 1},          0.20, False, False),
+            ("RGB-only near gate + strong -> strong", {},                          "rgb", {"rgb": 1},          0.44, True,  True),
+            ("no distance yet -> no strong",          {},                          "ir",  {"ir": 1},           None, True,  False),
+        ]
+        for name, pol, primary, devices, deciding, strong_ran, expected in cases:
+            with self.subTest(name):
+                self.assertEqual(Engine._need_strong(pol, primary, devices, deciding, G, strong_ran), expected)
+
+
 class PamTests(unittest.TestCase):
     SAMPLE = ("# comment\nauth\t[success=3 default=ignore]\tpam_howdy.so\n"
               "auth\t[success=2 default=ignore]\tpam_unix.so nullok try_first_pass\n"

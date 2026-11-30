@@ -100,7 +100,8 @@ def main(argv=None) -> int:
 
     a = sub.add_parser("auth", help="run the authentication engine once (what PAM calls); exit 0 = accepted")
     a.add_argument("-U", "--user"); a.add_argument("-v", "--verbose", action="store_true")
-    a.add_argument("--replay", metavar="DIR", help="authenticate against recorded frame sets instead of the cameras"); a.set_defaults(fn=cmd_auth)
+    a.add_argument("--replay", metavar="DIR", help="authenticate against recorded frame sets instead of the cameras")
+    a.add_argument("--record", metavar="DIR", help="save this attempt's frames to DIR for offline replay (self-capped at 10 attempts)"); a.set_defaults(fn=cmd_auth)
 
     pm = sub.add_parser("pam", help="enable | disable | status the PAM integration (root)")
     pm.add_argument("action", choices=["enable", "disable", "status"]); pm.add_argument("--dry-run", action="store_true")
