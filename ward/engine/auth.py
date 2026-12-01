@@ -125,9 +125,12 @@ class Engine:
 
     def _open_recorder(self, user: str):
         """Best-effort: record this attempt's frame sets for offline replay when behaviour.record_dir
-        is set, self-capped at RECORD_CAP attempts. NEVER raises — recording must not affect an unlock
-        (golden rule 3). Each attempt lands in <dir>/attempt-NN; replay with `ward auth --replay <dir>`."""
-        rec_dir = (self.cfg.get("behaviour", {}) or {}).get("record_dir") or ""
+        is set, self-capped at behaviour.record_cap (default RECORD_CAP). NEVER raises — recording must
+        not affect an unlock (golden rule 3). Each kept attempt lands in <dir>/attempt-NN; replay with
+        `ward auth --replay <dir>/attempt-NN`. With behaviour.record_which="fail" an accepted attempt
+        is discarded at the end (see _finalize_recorder), so only spontaneous failures are kept."""
+        beh = self.cfg.get("behaviour", {}) or {}
+        rec_dir = beh.get("record_dir") or ""
         if not rec_dir:
             return None
         try:
@@ -139,16 +142,34 @@ class Engine:
                 os.chmod(base, 0o700)                 # face frames: keep the folder owner-only
             except OSError:
                 pass
+            cap = int(beh.get("record_cap", RECORD_CAP) or RECORD_CAP)
             idxs = [int(p.name[8:]) for p in base.glob("attempt-*") if p.is_dir() and p.name[8:].isdigit()]
-            if len(idxs) >= RECORD_CAP:
-                self.say(f"record: {rec_dir} already holds {len(idxs)} attempts (cap {RECORD_CAP}) — not recording")
+            if len(idxs) >= cap:
+                self.say(f"record: {rec_dir} already holds {len(idxs)} attempts (cap {cap}) — not recording")
                 return None
             nxt = max(idxs) + 1 if idxs else 0            # next free index, not a count — a gap must not overwrite
             rec = Recorder(base / f"attempt-{nxt:02d}")
-            self.say(f"record: saving this attempt to {rec.dir}")
+            self.say(f"record: capturing this attempt to {rec.dir} (which={beh.get('record_which', 'all')})")
             return rec
         except Exception:
             return None
+
+    def _finalize_recorder(self, accepted: bool) -> None:
+        """Close the attempt's recorder and, when behaviour.record_which=="fail", DISCARD it if the
+        attempt accepted — so a 'record failures only' capture keeps just the spontaneous fall-throughs
+        to the password. Best-effort, never raises."""
+        rec = getattr(self, "_recorder", None)
+        if rec is None:
+            return
+        self._recorder = None
+        try:
+            rec.close()
+            if (self.cfg.get("behaviour", {}) or {}).get("record_which", "all") == "fail" and accepted:
+                import shutil
+                shutil.rmtree(rec.dir, ignore_errors=True)
+                self.say("record: attempt accepted — discarded (record_which=fail)")
+        except Exception:
+            pass
 
     # ------------------------------------------------------------------ run ----
     def authenticate(self, user: str) -> Outcome:
@@ -202,6 +223,9 @@ class Engine:
         primary = "ir" if "ir" in devices else "rgb"
         self._shadow_done = None
         self._shadow_retries = 0
+        self._recorder = None
+        self._this_accepted = False
+        self._rec_broken = False
         self._emitter = None
         # Turn the IR LEDs on FIRST, before the cameras open: they take ~400 ms to reach full
         # brightness, and asserting them here lets that ramp overlap the camera open + model load
@@ -248,7 +272,6 @@ class Engine:
         # /dev handle or leave the emitter on until systemd restarts it (golden rule 3). Setting
         # self._cap and _follow_cameras used to sit before the try, so an exception there leaked both.
         try:
-            recorder = None
             self._cap = cap
             self._notes_seen = 0
             wanted = dict(devices)
@@ -261,7 +284,7 @@ class Engine:
             hard = t0 + timing["hard_timeout_ms"] / 1000
             n_sets = 0
             ir_means: list[float] = []
-            recorder = self._open_recorder(user)
+            self._recorder = self._open_recorder(user)
             if timing["settle_ms"] > 0:
                 self.say(f"exposure settled in {self._settle(cap, primary, timing['settle_ms'])} ms")
             deadline = min(hard, time.monotonic() + timing["window_ms"] / 1000)   # window starts now
@@ -278,11 +301,11 @@ class Engine:
                 if not fs:
                     continue
                 n_sets += 1
-                if recorder is not None and fs:
+                if self._recorder is not None and not self._rec_broken and fs:
                     try:
-                        recorder.write(fs)
+                        self._recorder.write(fs)
                     except Exception:
-                        recorder = None                  # stop recording on the first write error
+                        self._rec_broken = True          # stop writing on the first error; finalize still runs
                 for s, fr in fs.items():
                     prev = next((o.box for o in reversed(obs[s]) if o.box is not None), None)
                     o = self._observe(fr, s, cams, rec, prev, cap)
@@ -338,6 +361,7 @@ class Engine:
                     self.say(f"{spoof.voter} FAIL ({spoof.reason}): ending the attempt")
                     break
                 if accepted:
+                    self._this_accepted = True            # tells the finally whether to keep this capture (record_which=fail)
                     who = getattr(self, "_last_who", None)
                     out = Outcome(True, "accept", user, dists.get("ir"), dists.get("rgb"), getattr(self, "_last_w", {}), "",
                                   who.identity if who else "", who.condition if who else "", pol["level"], votes,
@@ -353,11 +377,7 @@ class Engine:
                 if time.monotonic() > hard:
                     break
         finally:
-            if recorder is not None:
-                try:
-                    recorder.close()
-                except Exception:
-                    pass
+            self._finalize_recorder(self._this_accepted)   # close + (record_which=fail) discard an accepted capture
             if self._emitter is not None:
                 self._emitter.on(); self._emitter.close(); self._emitter = None
             cap.close()

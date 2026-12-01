@@ -105,6 +105,39 @@ class RecordAttempts(unittest.TestCase):
         # and it is replayable through the same engine
         self.assertTrue(replay.ReplayCapture(a0).read_set())
 
+    def test_record_which_fail_discards_an_accepted_attempt(self):
+        from ward.engine.auth import Engine
+        from ward.engine.liveness import PASS
+        self._store("failmode")
+        recdir = Path(tempfile.mkdtemp()) / "rec"
+        os.environ["WARD_REPLAY"] = str(_frames(110, n=4))
+        try:
+            cfg = config.load(); cfg["timing"]["window_ms"] = 400; cfg["timing"]["hard_timeout_ms"] = 800
+            cfg["behaviour"]["record_dir"] = str(recdir); cfg["behaviour"]["record_which"] = "fail"
+            eng = Engine(cfg)
+            eng._decide = lambda *a, **k: (True, [PASS("cross")], {"ir": 0.20})   # force an accept
+            eng._learn = lambda *a, **k: []
+            eng._remember = lambda *a, **k: None
+            out = eng.authenticate("failmode")
+        finally:
+            del os.environ["WARD_REPLAY"]
+        self.assertTrue(out.accepted)
+        self.assertEqual(list(recdir.glob("attempt-*")), [])      # accepted → discarded in record_which=fail
+
+    def test_record_cap_is_configurable(self):
+        from ward.engine.auth import Engine
+        self._store("capcfg")
+        recdir = Path(tempfile.mkdtemp()) / "rec"
+        for _ in range(2):                                        # two failing (faceless) attempts
+            os.environ["WARD_REPLAY"] = str(_frames(110, n=4))
+            try:
+                cfg = config.load(); cfg["timing"]["window_ms"] = 300; cfg["timing"]["hard_timeout_ms"] = 600
+                cfg["behaviour"]["record_dir"] = str(recdir); cfg["behaviour"]["record_cap"] = 1
+                Engine(cfg).authenticate("capcfg")
+            finally:
+                del os.environ["WARD_REPLAY"]
+        self.assertEqual(len(list(recdir.glob("attempt-*"))), 1)  # record_cap=1 → only the first recorded
+
     def test_records_at_boundary_and_does_not_fill_gaps(self):
         from ward.engine.auth import RECORD_CAP
         self._store("gapuser")
