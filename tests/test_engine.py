@@ -180,6 +180,43 @@ class AcceptVotesTests(unittest.TestCase):
                 self.assertEqual(Engine._accept_votes(votes, req, strong, require), expected)
 
 
+class LowConfidenceTests(unittest.TestCase):
+    """P4: Engine._low_confidence (near-gate / RGB-flip) and Engine._spoof_backed (a low-confidence
+    accept needs a cross/shadow/cnn PASS, not motion alone). GATE=0.45, STRONG_MARGIN 0.03 → near_gate = dist>0.42.
+    cross IS a SPOOF_VOTER (the primary night-unlock liveness) but is NOT a STRONG voter — the earlier
+    _need_strong form wrongly rejected cross-carried night unlocks; these pin that it no longer does."""
+
+    def test_low_confidence(self):
+        from ward.engine.auth import Engine
+        G = 0.45
+        cases = [
+            # (name, primary, devices, deciding, expected)
+            ("confident IR match",        "ir",  {"ir": 1, "rgb": 1}, 0.30, False),
+            ("near-gate IR match",        "ir",  {"ir": 1},           0.44, True),
+            ("flip to RGB (IR present)",  "rgb", {"ir": 1, "rgb": 1}, 0.20, True),
+            ("plain RGB-only is no flip", "rgb", {"rgb": 1},          0.20, False),
+            ("no distance yet",           "ir",  {"ir": 1},           None, False),
+        ]
+        for name, primary, devices, deciding, expected in cases:
+            with self.subTest(name):
+                self.assertEqual(Engine._low_confidence(primary, devices, deciding, G), expected)
+
+    def test_spoof_backed(self):
+        from ward.engine.auth import Engine
+        cases = [
+            # (name, votes, low_confidence, expected_ok)
+            ("not low-confidence: motion alone is fine",        [PASS("motion")], False, True),
+            ("low-conf, cross PASS carries the night unlock",   [PASS("cross"), ABSTAIN("shadow"), ABSTAIN("cnn")], True, True),
+            ("low-conf, shadow PASS carries",                   [PASS("shadow"), ABSTAIN("motion")], True, True),
+            ("low-conf, MOTION-ONLY is blocked",                [PASS("motion"), ABSTAIN("cross"), ABSTAIN("shadow")], True, False),
+            ("low-conf, no anti-spoof voter wired -> allowed",  [PASS("motion")], True, True),
+            ("low-conf, anti-spoof present but none passed",    [ABSTAIN("cross"), ABSTAIN("motion")], True, False),
+        ]
+        for name, votes, low, expected in cases:
+            with self.subTest(name):
+                self.assertEqual(Engine._spoof_backed(votes, low), expected)
+
+
 class PamTests(unittest.TestCase):
     SAMPLE = ("# comment\nauth\t[success=3 default=ignore]\tpam_howdy.so\n"
               "auth\t[success=2 default=ignore]\tpam_unix.so nullok try_first_pass\n"

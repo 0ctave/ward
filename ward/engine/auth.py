@@ -89,6 +89,15 @@ def log(outcome: Outcome) -> None:
         pass
 
 
+# A recognition distance within this of the deciding gate is "marginal": close enough to the edge
+# that a STRONG liveness voter (shadow/cnn), not motion alone, should back the accept. Derived from
+# the attempt log, where motion-only carried 14% of accepts, many at ir > gate-0.03 (P4).
+STRONG_MARGIN = 0.03
+
+# behaviour.record_dir saves each attempt's frame sets for offline replay/analysis, self-capped here.
+RECORD_CAP = 10
+
+
 class Engine:
     def __init__(self, cfg: dict | None = None, models: Models | None = None, verbose: bool = False):
         self.cfg = cfg or config.load()
@@ -113,6 +122,54 @@ class Engine:
                 self.events(kind, **kw)
             except Exception:
                 pass                 # feedback must never break authentication
+
+    def _open_recorder(self, user: str):
+        """Best-effort: record this attempt's frame sets for offline replay when behaviour.record_dir
+        is set, self-capped at behaviour.record_cap (default RECORD_CAP). NEVER raises — recording must
+        not affect an unlock (golden rule 3). Each kept attempt lands in <dir>/attempt-NN; replay with
+        `ward auth --replay <dir>/attempt-NN`. With behaviour.record_which="fail" an accepted attempt
+        is discarded at the end (see _finalize_recorder), so only spontaneous failures are kept."""
+        beh = self.cfg.get("behaviour", {}) or {}
+        rec_dir = beh.get("record_dir") or ""
+        if not rec_dir:
+            return None
+        try:
+            from pathlib import Path
+            from .replay import Recorder
+            base = Path(rec_dir)
+            base.mkdir(parents=True, exist_ok=True)
+            try:
+                os.chmod(base, 0o700)                 # face frames: keep the folder owner-only
+            except OSError:
+                pass
+            cap = int(beh.get("record_cap", RECORD_CAP) or RECORD_CAP)
+            idxs = [int(p.name[8:]) for p in base.glob("attempt-*") if p.is_dir() and p.name[8:].isdigit()]
+            if len(idxs) >= cap:
+                self.say(f"record: {rec_dir} already holds {len(idxs)} attempts (cap {cap}) — not recording")
+                return None
+            nxt = max(idxs) + 1 if idxs else 0            # next free index, not a count — a gap must not overwrite
+            rec = Recorder(base / f"attempt-{nxt:02d}")
+            self.say(f"record: capturing this attempt to {rec.dir} (which={beh.get('record_which', 'all')})")
+            return rec
+        except Exception:
+            return None
+
+    def _finalize_recorder(self, accepted: bool) -> None:
+        """Close the attempt's recorder and, when behaviour.record_which=="fail", DISCARD it if the
+        attempt accepted — so a 'record failures only' capture keeps just the spontaneous fall-throughs
+        to the password. Best-effort, never raises."""
+        rec = getattr(self, "_recorder", None)
+        if rec is None:
+            return
+        self._recorder = None
+        try:
+            rec.close()
+            if (self.cfg.get("behaviour", {}) or {}).get("record_which", "all") == "fail" and accepted:
+                import shutil
+                shutil.rmtree(rec.dir, ignore_errors=True)
+                self.say("record: attempt accepted — discarded (record_which=fail)")
+        except Exception:
+            pass
 
     # ------------------------------------------------------------------ run ----
     def authenticate(self, user: str) -> Outcome:
@@ -165,6 +222,10 @@ class Engine:
             return fail("camera", "; ".join(notes) or "no camera matches the enrolled spectra")
         primary = "ir" if "ir" in devices else "rgb"
         self._shadow_done = None
+        self._shadow_retries = 0
+        self._recorder = None
+        self._this_accepted = False
+        self._rec_broken = False
         self._emitter = None
         # Turn the IR LEDs on FIRST, before the cameras open: they take ~400 ms to reach full
         # brightness, and asserting them here lets that ramp overlap the camera open + model load
@@ -223,6 +284,7 @@ class Engine:
             hard = t0 + timing["hard_timeout_ms"] / 1000
             n_sets = 0
             ir_means: list[float] = []
+            self._recorder = self._open_recorder(user)
             if timing["settle_ms"] > 0:
                 self.say(f"exposure settled in {self._settle(cap, primary, timing['settle_ms'])} ms")
             deadline = min(hard, time.monotonic() + timing["window_ms"] / 1000)   # window starts now
@@ -239,6 +301,11 @@ class Engine:
                 if not fs:
                     continue
                 n_sets += 1
+                if self._recorder is not None and not self._rec_broken and fs:
+                    try:
+                        self._recorder.write(fs)
+                    except Exception:
+                        self._rec_broken = True          # stop writing on the first error; finalize still runs
                 for s, fr in fs.items():
                     prev = next((o.box for o in reversed(obs[s]) if o.box is not None), None)
                     o = self._observe(fr, s, cams, rec, prev, cap)
@@ -276,11 +343,25 @@ class Engine:
                 last_votes = votes
                 spoof = next((v for v in votes if v.result == Result.FAIL and v.voter in polmod.SPOOF_VOTERS), None)
                 if spoof is not None:
+                    # The shadow test is a single-shot emitter-toggle and occasionally false-FAILs a
+                    # genuine, well-recognised face on a transient (a frame caught mid-toggle) — the log
+                    # showed 7 such, all at a low recognition distance. Re-run it ONCE before it sticks:
+                    # a real spoof (no IR emitter response) fails both times, a transient clears. The CNN
+                    # FAIL is already multi-frame-confirmed, so only shadow retries.
+                    if spoof.voter == shadow.NAME and self._shadow_retries < 1:
+                        self._shadow_retries += 1
+                        self._shadow_done = None               # force a fresh shadow test on a later set
+                        # drop the forgiven FAIL from last_votes: if the attempt then times out before
+                        # another decision, it must NOT log spoof:shadow (which would feed the lockout)
+                        last_votes = [v for v in votes if not (v.voter == shadow.NAME and v.result == Result.FAIL)]
+                        self.say("shadow FAIL — re-testing once before ending")
+                        continue
                     # sticky: a spoof signal ends the attempt — probing angles until one frame slips
                     # through must not accept, and the FAIL is logged (spoof:*) for the lockout
                     self.say(f"{spoof.voter} FAIL ({spoof.reason}): ending the attempt")
                     break
                 if accepted:
+                    self._this_accepted = True            # tells the finally whether to keep this capture (record_which=fail)
                     who = getattr(self, "_last_who", None)
                     out = Outcome(True, "accept", user, dists.get("ir"), dists.get("rgb"), getattr(self, "_last_w", {}), "",
                                   who.identity if who else "", who.condition if who else "", pol["level"], votes,
@@ -296,6 +377,7 @@ class Engine:
                 if time.monotonic() > hard:
                     break
         finally:
+            self._finalize_recorder(self._this_accepted)   # close + (record_which=fail) discard an accepted capture
             if self._emitter is not None:
                 self._emitter.on(); self._emitter.close(); self._emitter = None
             cap.close()
@@ -509,6 +591,35 @@ class Engine:
         return devices if spectra is None else {s: p for s, p in devices.items() if s in spectra}
 
     @staticmethod
+    def _low_confidence(primary, devices, deciding, deciding_gate) -> bool:
+        """P4: is this a LOW-CONFIDENCE accept — one whose recognition we should not let motion alone
+        carry? True when the distance is within STRONG_MARGIN of the deciding gate (a near-gate
+        match), or when `primary` has FLIPPED to RGB (an IR device is present but its face went dark;
+        the flip drops the RGB-agreement second factor, auth §DESIGN 10). A plain RGB-only machine
+        (no IR device at all) is NOT a flip — there RGB-primary is simply the baseline."""
+        if primary == "rgb" and "ir" in devices:
+            return True
+        return deciding is not None and deciding > deciding_gate - STRONG_MARGIN
+
+    @staticmethod
+    def _spoof_backed(votes, low_confidence) -> bool:
+        """P4: a low-confidence accept (see _low_confidence) must be carried by a real anti-spoof
+        voter — a SPOOF_VOTERS (cross/shadow/cnn) PASS — not by `motion` alone. Returns False (→ fall
+        to the password) only when the accept is low-confidence AND an anti-spoof voter actually ran
+        but none PASSED. Note SPOOF_VOTERS includes `cross`, the primary night-unlock liveness, so a
+        legitimate cross-carried marginal IR/dim unlock is NOT regressed; only motion-only (or
+        no-anti-spoof) marginal accepts are blocked. If no anti-spoof voter is wired at all (a
+        motion-only profile) nothing is required — fail-open stays intact.
+
+        From the attempt log: motion-only carried 14% of accepts, many at a near-gate distance, and
+        the RGB-primary flip (though only ~1% of accepts) skips the second factor on the weakest gate."""
+        if not low_confidence:
+            return True
+        present = any(v.voter in polmod.SPOOF_VOTERS for v in votes)
+        passed = any(v.result == Result.PASS and v.voter in polmod.SPOOF_VOTERS for v in votes)
+        return passed or not present
+
+    @staticmethod
     def _accept_votes(votes, required_votes, need_strong, require_when_available) -> bool:
         """The liveness vote decision (§7), the security-critical core of _decide: given the voters'
         votes, does liveness allow the accept? A FAIL always rejects; strict needs a STRONG_VOTERS PASS;
@@ -557,6 +668,11 @@ class Engine:
         votes = self._liveness(st, obs, devices, live)
         ok = self._accept_votes(votes, live["required_votes"], pol.get("need_strong_voter"),
                                 live["require_liveness_when_available"])
+        # P4: a low-confidence accept (near-gate match, or an IR→RGB flip) must be carried by a real
+        # anti-spoof voter (cross/shadow/cnn), not motion alone — see _low_confidence / _spoof_backed.
+        deciding_gate = rec["certainty"] if primary == "ir" else rec["rgb_certainty"]
+        if ok and not self._spoof_backed(votes, self._low_confidence(primary, devices, dists.get(primary), deciding_gate)):
+            ok = False
         self.say("recognised " + " ".join(f"{k}={v:.2f}" for k, v in dists.items() if v is not None)
                  + " votes=" + ",".join(f"{v}({v.reason})" for v in votes) + f" → {'ACCEPT' if ok else 'hold'}")
         return ok, votes, dists

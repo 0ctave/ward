@@ -16,6 +16,8 @@ def cmd_auth(args) -> int:
     from .. import feedback
     user = real_user(args)
     cfg = cfgmod.load()
+    if getattr(args, "record", None):
+        cfg.setdefault("behaviour", {})["record_dir"] = args.record   # capture this run's frames (capped)
     # golden rule 3 backstop: whatever wedges (a camera stuck in the driver, a hung model load),
     # the KERNEL ends this process — SIGALRM with its default action needs no Python handler,
     # which dlib holding the GIL could starve. pam_exec has no timeout of its own.
