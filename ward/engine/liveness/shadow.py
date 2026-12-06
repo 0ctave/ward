@@ -19,6 +19,15 @@ NAME = "shadow"
 PASS_CV = 0.25
 FAIL_CV = 0.10
 MIN_DELTA = 12.0      # mean brightness change inside the face; a distant screen barely changes
+SAT_LEVEL = 250       # a pixel at/above this is clipped (no headroom)
+SAT_FRAC = 0.15       # this fraction of the face clipped → the toggle cannot reveal self-shadowing
+
+
+def _clipped_frac(gray: np.ndarray, box: Box) -> float:
+    y0, y1 = max(0, box.y), min(gray.shape[0], box.y + box.h)
+    x0, x1 = max(0, box.x), min(gray.shape[1], box.x + box.w)
+    roi = gray[y0:y1, x0:x1]
+    return float((roi >= SAT_LEVEL).mean()) if roi.size else 0.0
 
 
 def metric(off_gray: np.ndarray, on_gray: np.ndarray, box: Box) -> tuple[float, float]:
@@ -45,6 +54,14 @@ def metric(off_gray: np.ndarray, on_gray: np.ndarray, box: Box) -> tuple[float, 
 def vote(off_gray: np.ndarray | None, on_gray: np.ndarray | None, box: Box | None) -> Vote:
     if off_gray is None or on_gray is None or box is None:
         return ABSTAIN(NAME, "toggle unavailable")
+    # A saturated (blown) IR face has no headroom for self-shadowing: clipped pixels read 255 in BOTH
+    # toggle frames, so the delta goes uniform and a genuine over-exposed face looks exactly like a
+    # flat spoof. We cannot tell real from spoof on a clipped face — ABSTAIN, never FAIL. (This was
+    # false-rejecting over-exposed genuine faces as spoof:shadow; the attempt log showed blown IR
+    # faces 30–53% clipped. The upstream fix is reducing IR exposure/emitter brightness.)
+    sat = max(_clipped_frac(off_gray, box), _clipped_frac(on_gray, box))
+    if sat >= SAT_FRAC:
+        return ABSTAIN(NAME, f"face saturated ({sat * 100:.0f}% clipped) — shadow signal unreliable")
     mean, cv_ = metric(off_gray, on_gray, box)
     if mean < MIN_DELTA:
         return ABSTAIN(NAME, f"delta too small ({mean:.1f})", cv_)

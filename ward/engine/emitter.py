@@ -305,6 +305,50 @@ def shadow_pair(emitter: Emitter, read_gray, settle_frames: int = 2):
         emitter.on()
 
 
+def level_values(off: bytes, on: bytes, steps: int = 6) -> list[int]:
+    """The 1-byte control values to sweep from OFF to ON inclusive (scalar controls only). A
+    vendor XU that is not a single brightness byte returns [] — it cannot be dimmed by
+    interpolation, only switched. De-duplicated and ordered low→high."""
+    if len(off) != 1 or len(on) != 1 or steps < 1:
+        return []
+    lo, hi = off[0], on[0]
+    if hi == lo:
+        return [hi]
+    step = (hi - lo) / steps
+    return sorted({int(round(lo + step * i)) for i in range(steps + 1)})
+
+
+def levels_sweep(emitter: "Emitter", read_face, instruction: Instruction, steps: int = 6, frames_per_state: int = 6):
+    """Set the LED control to a sweep of values OFF→ON and measure the FACE brightness at each, to
+    learn whether intermediate values actually DIM the emitter (vs snap off/on) and at which level a
+    close face stops clipping. Returns [(value, mean, p95, clip_pct)] low→high, or [] for a control
+    that is not a single scalar byte. Restores full ON. Best-effort — never raises on an ioctl error."""
+    import numpy as np
+    ins = instruction
+    off = emitter.off_values.get((ins.unit, ins.selector)) or getattr(ins, "off", b"")
+    vals = level_values(off, ins.on, steps)
+    out: list[tuple[int, float, float, float]] = []
+    if not vals or emitter.xu is None:
+        return out
+    try:
+        for v in vals:
+            try:
+                emitter.xu.set(ins.unit, ins.selector, bytes([v]))
+            except OSError:
+                continue
+            means, p95s, clips = [], [], []
+            for _ in range(frames_per_state):
+                f = read_face()
+                if f is not None and getattr(f, "size", 0):
+                    means.append(float(f.mean())); p95s.append(float(np.percentile(f, 95)))
+                    clips.append(100.0 * float((f >= 250).mean()))
+            if means:
+                out.append((v, sum(means) / len(means), sum(p95s) / len(p95s), sum(clips) / len(clips)))
+    finally:
+        emitter.on()
+    return out
+
+
 # candidate extension units / selectors to try when nothing is known (Windows-Hello modules use
 # vendor XUs 4–7 on the IR interface; selectors 1–12); only controls whose GET_LEN is ≤ 2 bytes
 PROBE_UNITS = (4, 5, 6, 7, 3, 2)

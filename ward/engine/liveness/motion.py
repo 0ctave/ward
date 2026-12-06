@@ -53,6 +53,12 @@ def vote(first_gray: np.ndarray, last_gray: np.ndarray, box: Box) -> Vote:
     proj = cv2.perspectiveTransform(p0.reshape(-1, 1, 2), H).reshape(-1, 2)
     rms = float(np.sqrt(np.mean(np.sum((proj - p1) ** 2, axis=1))))
     if rms >= pass_rms:
+        # A real head's non-rigid residual is always SMALLER than its total displacement: the
+        # homography explains the bulk motion, the residual is the parallax/deformation remainder.
+        # When the residual EXCEEDS the displacement the fit has failed — optical flow scattered on a
+        # lost/blown face (the log showed rms 427px vs moved 54px) — so this is not motion to trust.
+        if rms > disp:
+            return ABSTAIN(NAME, f"incoherent tracking (rms {rms:.0f}px > moved {disp:.0f}px) — not motion", rms)
         return PASS(NAME, f"non-rigid (rms {rms:.2f}px, moved {disp:.1f}px)", rms)
     if disp < fail_min:
         return ABSTAIN(NAME, f"small motion ({disp:.1f}px): cannot tell a plane from a head", rms)

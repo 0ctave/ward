@@ -143,6 +143,21 @@ class MotionTests(unittest.TestCase):
         v = motion.vote(g0, g1, self.box)
         self.assertEqual(v.result, Result.PASS, v.reason)
 
+    def test_incoherent_tracking_abstains(self):
+        """Optical flow scattered on a lost/blown face (residual > displacement) is not motion:
+        abstain, don't PASS it as non-rigid (the attempt log showed rms 427px vs 54px moved)."""
+        g0 = textured()
+        h, w = g0.shape
+        ys, xs = np.mgrid[0:h, 0:w].astype(np.float32)
+        # half the face shifts, the other half stays: no single homography fits both, so the
+        # residual exceeds the mean displacement — the signature of a lost/blown face scattering
+        # flow, not a coherent head move (the attempt log showed rms 427px vs 54px moved)
+        half = (xs < 310).astype(np.float32)
+        g1 = cv2.remap(g0, xs - 22.0 * half, ys + 22.0 * half, cv2.INTER_LINEAR)
+        v = motion.vote(g0, g1, self.box)
+        self.assertEqual(v.result, Result.ABSTAIN, v.reason)
+        self.assertIn("incoherent", v.reason)
+
 
 class ShadowTests(unittest.TestCase):
     box = Box(200, 80, 200, 200)
@@ -155,6 +170,16 @@ class ShadowTests(unittest.TestCase):
         on_grad = np.clip(60 + (ys - 80) * 0.6, 0, 255).astype(np.uint8)   # strong top→bottom falloff
         self.assertEqual(shadow.vote(off, on_grad, self.box).result, Result.PASS)
         self.assertEqual(shadow.vote(off, off, self.box).result, Result.ABSTAIN)
+
+    def test_saturated_face_abstains_not_spoof(self):
+        """A blown (clipped) IR face has no headroom for self-shadowing: its uniform delta must
+        ABSTAIN, not FAIL as a flat-surface spoof (the false spoof:shadow rejections in the log).
+        A non-clipped uniform delta still FAILs (test_uniform_change_fails_and_gradient_passes)."""
+        b = self.box
+        off = np.full((360, 640), 60, np.uint8); off[b.y:b.y + b.h, b.x:b.x + b.w] = 240   # bright, not clipped
+        on = np.full((360, 640), 60, np.uint8); on[b.y:b.y + b.h, b.x:b.x + b.w] = 255      # clipped: +15 uniform delta → would FAIL as uniform
+        v = shadow.vote(off, on, b)
+        self.assertEqual(v.result, Result.ABSTAIN, v.reason); self.assertIn("saturated", v.reason)
 
 
 class AcceptVotesTests(unittest.TestCase):
@@ -178,6 +203,43 @@ class AcceptVotesTests(unittest.TestCase):
         for name, votes, req, strong, require, expected in cases:
             with self.subTest(name):
                 self.assertEqual(Engine._accept_votes(votes, req, strong, require), expected)
+
+
+class LowConfidenceTests(unittest.TestCase):
+    """P4: Engine._low_confidence (near-gate / RGB-flip) and Engine._spoof_backed (a low-confidence
+    accept needs a cross/shadow/cnn PASS, not motion alone). GATE=0.45, STRONG_MARGIN 0.03 → near_gate = dist>0.42.
+    cross IS a SPOOF_VOTER (the primary night-unlock liveness) but is NOT a STRONG voter — the earlier
+    _need_strong form wrongly rejected cross-carried night unlocks; these pin that it no longer does."""
+
+    def test_low_confidence(self):
+        from ward.engine.auth import Engine
+        G = 0.45
+        cases = [
+            # (name, primary, devices, deciding, expected)
+            ("confident IR match",        "ir",  {"ir": 1, "rgb": 1}, 0.30, False),
+            ("near-gate IR match",        "ir",  {"ir": 1},           0.44, True),
+            ("flip to RGB (IR present)",  "rgb", {"ir": 1, "rgb": 1}, 0.20, True),
+            ("plain RGB-only is no flip", "rgb", {"rgb": 1},          0.20, False),
+            ("no distance yet",           "ir",  {"ir": 1},           None, False),
+        ]
+        for name, primary, devices, deciding, expected in cases:
+            with self.subTest(name):
+                self.assertEqual(Engine._low_confidence(primary, devices, deciding, G), expected)
+
+    def test_spoof_backed(self):
+        from ward.engine.auth import Engine
+        cases = [
+            # (name, votes, low_confidence, expected_ok)
+            ("not low-confidence: motion alone is fine",        [PASS("motion")], False, True),
+            ("low-conf, cross PASS carries the night unlock",   [PASS("cross"), ABSTAIN("shadow"), ABSTAIN("cnn")], True, True),
+            ("low-conf, shadow PASS carries",                   [PASS("shadow"), ABSTAIN("motion")], True, True),
+            ("low-conf, MOTION-ONLY is blocked",                [PASS("motion"), ABSTAIN("cross"), ABSTAIN("shadow")], True, False),
+            ("low-conf, no anti-spoof voter wired -> allowed",  [PASS("motion")], True, True),
+            ("low-conf, anti-spoof present but none passed",    [ABSTAIN("cross"), ABSTAIN("motion")], True, False),
+        ]
+        for name, votes, low, expected in cases:
+            with self.subTest(name):
+                self.assertEqual(Engine._spoof_backed(votes, low), expected)
 
 
 class PamTests(unittest.TestCase):

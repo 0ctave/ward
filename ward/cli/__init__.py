@@ -100,7 +100,8 @@ def main(argv=None) -> int:
 
     a = sub.add_parser("auth", help="run the authentication engine once (what PAM calls); exit 0 = accepted")
     a.add_argument("-U", "--user"); a.add_argument("-v", "--verbose", action="store_true")
-    a.add_argument("--replay", metavar="DIR", help="authenticate against recorded frame sets instead of the cameras"); a.set_defaults(fn=cmd_auth)
+    a.add_argument("--replay", metavar="DIR", help="authenticate against recorded frame sets instead of the cameras")
+    a.add_argument("--record", metavar="DIR", help="save this attempt's frames to DIR for offline replay (self-capped at 10 attempts)"); a.set_defaults(fn=cmd_auth)
 
     pm = sub.add_parser("pam", help="enable | disable | status the PAM integration (root)")
     pm.add_argument("action", choices=["enable", "disable", "status"]); pm.add_argument("--dry-run", action="store_true")
@@ -149,8 +150,8 @@ def main(argv=None) -> int:
     m.add_argument("--json", action="store_true", help="people on this login as JSON (used by the app)")
     m.set_defaults(fn=cmd_models)
 
-    em = sub.add_parser("emitter", help="IR emitter: probe (find the LED control by measurement) | toggle-bench (switch speed → shadow test) | check | test | install | configure")
-    em.add_argument("action", choices=["check", "test", "install", "configure", "probe", "toggle-bench"]); em.set_defaults(fn=cmd_emitter)
+    em = sub.add_parser("emitter", help="IR emitter: probe (find the LED control) | toggle-bench (switch speed → shadow test) | levels (sweep brightness vs face exposure) | check | test | install | configure")
+    em.add_argument("action", choices=["check", "test", "install", "configure", "probe", "toggle-bench", "levels"]); em.set_defaults(fn=cmd_emitter)
 
     args = p.parse_args(argv)
     try:

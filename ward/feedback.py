@@ -29,6 +29,7 @@ import time
 LOOKING = "Looking for your face…"
 HOLD_STILL = "Face recognised — move your head a little"      # motion voter needs movement
 HOLD = "Face recognised — checking liveness…"
+REPOSITION = "Move back a little — too close to the IR camera"  # fixed bright emitter blows a close face
 RESULT = {
     "accept": "Face recognised",
     "no-face": "No face seen — enter your password",
@@ -181,7 +182,8 @@ class Feedback:
         self._pam_line(LOOKING)
 
     def event(self, kind: str, **kw) -> None:
-        """Engine progress: 'face' (first face seen), 'hold' (recognised, liveness pending; still=bool)."""
+        """Engine progress: 'face' (first face seen), 'hold' (recognised, liveness pending; still=bool),
+        'reposition' (IR face too close/blown for the fixed emitter — move back)."""
         if kind == "hold":
             # said at most twice: the generic line, then the "move" hint once motion reports a still head
             text = HOLD_STILL if kw.get("still") else HOLD
@@ -193,6 +195,10 @@ class Feedback:
             self._pam_line(text)
         elif kind == "face" and self.spinner:
             self.spinner.text = "Face found, recognising…"
+        elif kind == "reposition":
+            if self.spinner:
+                self.spinner.text = REPOSITION
+            self._pam_line(REPOSITION)
 
     def finish(self, outcome) -> None:
         text = result_text(outcome.reason)

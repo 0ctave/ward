@@ -1,0 +1,1 @@
+- `ward emitter levels` sweeps the IR LED control from off to full and reports your face's brightness / clipping at each level, so you can tell whether the emitter can be *dimmed* (vs only switched) and at which level a close face stops blowing out. On fixed-brightness Windows-Hello modules it confirms the LED is a switch, not a dimmer.
