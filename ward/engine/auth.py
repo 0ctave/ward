@@ -186,6 +186,9 @@ class Engine:
         service = os.environ.get("PAM_SERVICE", "")
         pol = polmod.effective(self.cfg, service)
         self._policy = pol
+        # P4 near-gate requirement applies only to privileged services (sudo/polkit); the convenience
+        # unlock/login path is left to accept a motion-carried near-gate match (see _low_confidence).
+        self._privileged = polmod.SERVICE_KEYS.get(service) in ("policy_sudo", "policy_polkit")
         if pol.get("off"):
             return fail("policy", f"policy off for {service or 'this service'}")
         if service == "login" and str(os.environ.get("PAM_TTY", "")).startswith("/dev/tty") and not beh.get("tty_login", False):
@@ -605,14 +608,17 @@ class Engine:
         return devices if spectra is None else {s: p for s, p in devices.items() if s in spectra}
 
     @staticmethod
-    def _low_confidence(primary, devices, deciding, deciding_gate) -> bool:
+    def _low_confidence(primary, devices, deciding, deciding_gate, privileged) -> bool:
         """P4: is this a LOW-CONFIDENCE accept — one whose recognition we should not let motion alone
-        carry? True when the distance is within STRONG_MARGIN of the deciding gate (a near-gate
-        match), or when `primary` has FLIPPED to RGB (an IR device is present but its face went dark;
-        the flip drops the RGB-agreement second factor, auth §DESIGN 10). A plain RGB-only machine
-        (no IR device at all) is NOT a flip — there RGB-primary is simply the baseline."""
+        carry? A FLIP to RGB (an IR device is present but its face went dark; the flip drops the
+        RGB-agreement second factor, auth §DESIGN 10) ALWAYS counts. A NEAR-GATE match (within
+        STRONG_MARGIN of the gate) counts only on PRIVILEGED services (sudo/polkit) — the convenience
+        unlock/login path keeps accepting a motion-carried near-gate match, so a marginal night unlock
+        there is not regressed. A plain RGB-only machine (no IR device) is NOT a flip."""
         if primary == "rgb" and "ir" in devices:
             return True
+        if not privileged:
+            return False
         return deciding is not None and deciding > deciding_gate - STRONG_MARGIN
 
     @staticmethod
@@ -685,7 +691,8 @@ class Engine:
         # P4: a low-confidence accept (near-gate match, or an IR→RGB flip) must be carried by a real
         # anti-spoof voter (cross/shadow/cnn), not motion alone — see _low_confidence / _spoof_backed.
         deciding_gate = rec["certainty"] if primary == "ir" else rec["rgb_certainty"]
-        if ok and not self._spoof_backed(votes, self._low_confidence(primary, devices, dists.get(primary), deciding_gate)):
+        low = self._low_confidence(primary, devices, dists.get(primary), deciding_gate, getattr(self, "_privileged", False))
+        if ok and not self._spoof_backed(votes, low):
             ok = False
         self.say("recognised " + " ".join(f"{k}={v:.2f}" for k, v in dists.items() if v is not None)
                  + " votes=" + ",".join(f"{v}({v.reason})" for v in votes) + f" → {'ACCEPT' if ok else 'hold'}")

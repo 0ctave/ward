@@ -215,16 +215,18 @@ class LowConfidenceTests(unittest.TestCase):
         from ward.engine.auth import Engine
         G = 0.45
         cases = [
-            # (name, primary, devices, deciding, expected)
-            ("confident IR match",        "ir",  {"ir": 1, "rgb": 1}, 0.30, False),
-            ("near-gate IR match",        "ir",  {"ir": 1},           0.44, True),
-            ("flip to RGB (IR present)",  "rgb", {"ir": 1, "rgb": 1}, 0.20, True),
-            ("plain RGB-only is no flip", "rgb", {"rgb": 1},          0.20, False),
-            ("no distance yet",           "ir",  {"ir": 1},           None, False),
+            # (name, primary, devices, deciding, privileged, expected)
+            ("confident IR match",                      "ir",  {"ir": 1, "rgb": 1}, 0.30, True,  False),
+            ("near-gate IR, privileged (sudo/polkit)",  "ir",  {"ir": 1},           0.44, True,  True),
+            ("near-gate IR, convenience (unlock)",      "ir",  {"ir": 1},           0.44, False, False),  # not regressed off privileged
+            ("flip to RGB, privileged",                 "rgb", {"ir": 1, "rgb": 1}, 0.20, True,  True),
+            ("flip to RGB, convenience (still counts)", "rgb", {"ir": 1, "rgb": 1}, 0.20, False, True),   # flip always counts
+            ("plain RGB-only is no flip",               "rgb", {"rgb": 1},          0.20, True,  False),
+            ("no distance yet",                         "ir",  {"ir": 1},           None, True,  False),
         ]
-        for name, primary, devices, deciding, expected in cases:
+        for name, primary, devices, deciding, priv, expected in cases:
             with self.subTest(name):
-                self.assertEqual(Engine._low_confidence(primary, devices, deciding, G), expected)
+                self.assertEqual(Engine._low_confidence(primary, devices, deciding, G, priv), expected)
 
     def test_spoof_backed(self):
         from ward.engine.auth import Engine
