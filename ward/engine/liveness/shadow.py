@@ -59,6 +59,10 @@ def vote(off_gray: np.ndarray | None, on_gray: np.ndarray | None, box: Box | Non
     # flat spoof. We cannot tell real from spoof on a clipped face — ABSTAIN, never FAIL. (This was
     # false-rejecting over-exposed genuine faces as spoof:shadow; the attempt log showed blown IR
     # faces 30–53% clipped. The upstream fix is reducing IR exposure/emitter brightness.)
+    # Tradeoff: this also suppresses a FAIL on a clipped FLAT spoof (a very bright screen that clips
+    # the face region) — but a saturated real face is the common case and was being false-rejected as
+    # a spoof, whereas a clipped flat spoof is still caught by cross-spectrum (IR/RGB mismatch) and the
+    # anti-spoof CNN. Not false-rejecting a genuine over-exposed owner wins here.
     sat = max(_clipped_frac(off_gray, box), _clipped_frac(on_gray, box))
     if sat >= SAT_FRAC:
         return ABSTAIN(NAME, f"face saturated ({sat * 100:.0f}% clipped) — shadow signal unreliable")

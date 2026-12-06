@@ -13,7 +13,7 @@ from . import brightness, calibration, config, emitter as emitmod, policy as pol
 from .capture import Capture, CaptureError, Frame
 from .detect import Box, Models, fuse
 from .liveness import Result, Vote, antispoof_cnn, cross_spectrum, motion, shadow
-from .quality import MIN_FACE_PX, Quality, measure
+from .quality import BLOWN_P95, MIN_FACE_PX, Quality, measure
 
 
 def cv2_gray_to_rgb(gray):
@@ -327,8 +327,13 @@ class Engine:
                 # bright switch (not dimmable) and the camera has no exposure control, so a face too
                 # close to the LED saturates — unrecognisable, and no software knob can fix it. The
                 # one actionable fix is distance, so tell the user to move back (once per attempt).
+                # "blown" needs a detected face; when the face is so over-exposed YuNet finds no box
+                # the frame itself is clipped bright on a darker background, so count that too — that
+                # is the worst (closest) case the hint is for.
+                def _blownish(o):
+                    return o.light == "blown" or (o.box is None and o.quality.p95 >= BLOWN_P95 and o.quality.p5 < 200)
                 if (not self._reposition_said and "ir" in devices and n_sets >= 3
-                        and sum(o.light == "blown" for o in obs["ir"][-3:]) >= 3):
+                        and sum(_blownish(o) for o in obs["ir"][-3:]) >= 3):
                     self._reposition_said = True
                     self.emit("reposition", reason="too_close")
                 # adaptive primary (DESIGN §10): IR is preferred, but if its face is dark/unusable
