@@ -133,5 +133,30 @@ class Bench(unittest.TestCase):
         self.assertEqual(emitter.shadow_pair(em2, read), (None, None))
 
 
+class Levels(unittest.TestCase):
+    def test_level_values_scalar_only(self):
+        v = emitter.level_values(b"\x00", b"\x19", 6)               # off=0, on=25
+        self.assertEqual((v[0], v[-1], len(v)), (0, 25, 7))
+        self.assertEqual(v, sorted(set(v)))
+        self.assertEqual(emitter.level_values(b"\x19", b"\x19", 6), [25])   # on == off
+        self.assertEqual(emitter.level_values(b"\x00\x00", b"\x00\x20", 6), [])  # multi-byte: not dimmable
+
+    def test_levels_sweep_maps_value_to_face_brightness_and_restores(self):
+        ins = emitter.Instruction(5, 2, b"\x19"); ins.off = b"\x00"   # on=25, off=0
+        xu = FakeXU({(5, 2): b"\x00"})
+        em = emitter.Emitter("/dev/videoX", [ins], xu=xu)
+        self.assertTrue(em.available)
+
+        def read_face():
+            v = xu.cur[(5, 2)][0]
+            return np.full((20, 20), min(255, v * 11), np.uint8)     # brighter LED → brighter face (clips high)
+        rows = emitter.levels_sweep(em, read_face, ins, steps=5, frames_per_state=2)
+        self.assertTrue(rows)
+        vals = [r[0] for r in rows]; means = [r[1] for r in rows]
+        self.assertEqual(vals, sorted(vals))
+        self.assertLess(means[0], means[-1])                         # low values are dimmer
+        self.assertEqual(xu.cur[(5, 2)], b"\x19")                    # left at full ON
+
+
 if __name__ == "__main__":
     unittest.main()

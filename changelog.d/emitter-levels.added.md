@@ -1,0 +1,1 @@
+- `ward emitter levels` sweeps the IR LED control from off to full and reports your face's brightness / clipping at each level — so you can see whether the emitter can be dimmed (not just switched) and at which level a close face stops blowing out. Groundwork for adaptive emitter brightness that keeps the IR face well-exposed across distances.

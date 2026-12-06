@@ -203,6 +203,47 @@ def cmd_emitter(args) -> int:
         if state == "dead":
             ui.tip("sudo ward emitter configure")
         return 0 if state == "ok" else 1
+    if args.action == "levels":
+        from ..engine import emitter as emitmod
+        from ..engine.capture import Capture, CaptureError
+        from ..engine.detect import Models
+        cfg = cfgmod.load()
+        ins = emitmod.config_instruction(cfg)
+        if ins is None:
+            ui.fail("no emitter configured — run `sudo ward emitter probe` first"); return 1
+        paths, _ = cfgmod.camera_paths(cfg)
+        dev = paths.get("ir") or cam.path
+        ui.banner("emitter levels", "sweeps the LED control OFF→ON and measures your FACE brightness at each — sit at your NORMAL distance, keep still")
+        m = Models("yunet", 320); last = [None]
+        try:
+            with Capture({"ir": dev}) as capd:
+                capd.warm_up(5)
+                def read_face():
+                    fr = capd.read_one("ir", flush=1)
+                    if fr is None:
+                        return None
+                    box = m.detect(fr.gray) or last[0]
+                    if box is None:
+                        return None
+                    last[0] = box
+                    return fr.gray[max(0, box.y):box.y + box.h, max(0, box.x):box.x + box.w]
+                if read_face() is None:
+                    ui.fail("no face in the IR view — sit in front of the camera"); return 1
+                em = emitmod.Emitter(dev, [ins])
+                if not em.available:
+                    ui.fail(f"emitter unavailable: {em.error}"); return 1
+                rows = emitmod.levels_sweep(em, read_face, ins)
+                em.close()
+        except CaptureError as ex:
+            ui.fail(str(ex)); return 1
+        if not rows:
+            ui.warn("this control is not a single scalar byte — intermediate dimming is not available (switch only)"); return 1
+        ui.info(f"{'value':>6} {'face mean':>10} {'p95':>5} {'clip%':>7}")
+        for v, mean, p95, clip in rows:
+            tag = "  ← blown" if (clip > 10 or p95 >= 248) else ("  ← well-exposed" if 70 <= mean <= 150 else "")
+            ui.info(f"{v:>6} {mean:>10.0f} {p95:>5.0f} {clip:>7.1f}{tag}")
+        ui.tip("if lower values drop the face mean / clip% toward well-exposed WITHOUT going dark, adaptive dimming will work — paste this table back")
+        return 0
     if args.action == "probe":
         from ..engine import emitter as emitmod
         from ..engine.capture import Capture, CaptureError

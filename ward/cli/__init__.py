@@ -150,8 +150,8 @@ def main(argv=None) -> int:
     m.add_argument("--json", action="store_true", help="people on this login as JSON (used by the app)")
     m.set_defaults(fn=cmd_models)
 
-    em = sub.add_parser("emitter", help="IR emitter: probe (find the LED control by measurement) | toggle-bench (switch speed → shadow test) | check | test | install | configure")
-    em.add_argument("action", choices=["check", "test", "install", "configure", "probe", "toggle-bench"]); em.set_defaults(fn=cmd_emitter)
+    em = sub.add_parser("emitter", help="IR emitter: probe (find the LED control) | toggle-bench (switch speed → shadow test) | levels (sweep brightness vs face exposure) | check | test | install | configure")
+    em.add_argument("action", choices=["check", "test", "install", "configure", "probe", "toggle-bench", "levels"]); em.set_defaults(fn=cmd_emitter)
 
     args = p.parse_args(argv)
     try:
