@@ -143,6 +143,21 @@ class MotionTests(unittest.TestCase):
         v = motion.vote(g0, g1, self.box)
         self.assertEqual(v.result, Result.PASS, v.reason)
 
+    def test_incoherent_tracking_abstains(self):
+        """Optical flow scattered on a lost/blown face (residual > displacement) is not motion:
+        abstain, don't PASS it as non-rigid (the attempt log showed rms 427px vs 54px moved)."""
+        g0 = textured()
+        h, w = g0.shape
+        ys, xs = np.mgrid[0:h, 0:w].astype(np.float32)
+        # half the face shifts, the other half stays: no single homography fits both, so the
+        # residual exceeds the mean displacement — the signature of a lost/blown face scattering
+        # flow, not a coherent head move (the attempt log showed rms 427px vs 54px moved)
+        half = (xs < 310).astype(np.float32)
+        g1 = cv2.remap(g0, xs - 22.0 * half, ys + 22.0 * half, cv2.INTER_LINEAR)
+        v = motion.vote(g0, g1, self.box)
+        self.assertEqual(v.result, Result.ABSTAIN, v.reason)
+        self.assertIn("incoherent", v.reason)
+
 
 class ShadowTests(unittest.TestCase):
     box = Box(200, 80, 200, 200)
@@ -155,6 +170,16 @@ class ShadowTests(unittest.TestCase):
         on_grad = np.clip(60 + (ys - 80) * 0.6, 0, 255).astype(np.uint8)   # strong top→bottom falloff
         self.assertEqual(shadow.vote(off, on_grad, self.box).result, Result.PASS)
         self.assertEqual(shadow.vote(off, off, self.box).result, Result.ABSTAIN)
+
+    def test_saturated_face_abstains_not_spoof(self):
+        """A blown (clipped) IR face has no headroom for self-shadowing: its uniform delta must
+        ABSTAIN, not FAIL as a flat-surface spoof (the false spoof:shadow rejections in the log).
+        A non-clipped uniform delta still FAILs (test_uniform_change_fails_and_gradient_passes)."""
+        b = self.box
+        off = np.full((360, 640), 60, np.uint8); off[b.y:b.y + b.h, b.x:b.x + b.w] = 240   # bright, not clipped
+        on = np.full((360, 640), 60, np.uint8); on[b.y:b.y + b.h, b.x:b.x + b.w] = 255      # clipped: +15 uniform delta → would FAIL as uniform
+        v = shadow.vote(off, on, b)
+        self.assertEqual(v.result, Result.ABSTAIN, v.reason); self.assertIn("saturated", v.reason)
 
 
 class AcceptVotesTests(unittest.TestCase):
