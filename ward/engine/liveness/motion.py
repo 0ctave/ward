@@ -20,6 +20,9 @@ MIN_DISPLACEMENT_F = 0.011      # below this the user simply didn't move → abs
 FAIL_MIN_DISPLACEMENT_F = 0.043 # a FAIL needs real motion: a small shift of a live head has sub-pixel parallax and fits a plane too (seen 2026-09-07: false spoof at 2.5 px)
 PASS_RMS_F = 0.0057             # homography residual ≥ this × face width → non-rigid → PASS
 FAIL_RMS_F = 0.0021             # ≤ this → moved like a plane → FAIL
+INCOHERENT_RMS_F = 0.05         # a residual this large AND bigger than the displacement is a failed
+                                # fit (flow scattered on a lost/blown face), not real motion → abstain.
+                                # A genuine small non-rigid move has a few-px residual and still PASSes.
 MIN_POINTS = 25
 # REF_FACE_PX = 140.0             # documentation only: the face width the fractions were tuned on
 
@@ -55,9 +58,11 @@ def vote(first_gray: np.ndarray, last_gray: np.ndarray, box: Box) -> Vote:
     if rms >= pass_rms:
         # A real head's non-rigid residual is always SMALLER than its total displacement: the
         # homography explains the bulk motion, the residual is the parallax/deformation remainder.
-        # When the residual EXCEEDS the displacement the fit has failed — optical flow scattered on a
-        # lost/blown face (the log showed rms 427px vs moved 54px) — so this is not motion to trust.
-        if rms > disp:
+        # When the residual EXCEEDS the displacement AND is large in absolute terms the fit has
+        # failed — optical flow scattered on a lost/blown face (the log showed rms 427px vs moved
+        # 54px). The absolute floor keeps a genuine small non-rigid move (a few-px residual that can
+        # sit just above a few-px displacement) a PASS rather than a false abstain.
+        if rms > disp and rms > INCOHERENT_RMS_F * fw:
             return ABSTAIN(NAME, f"incoherent tracking (rms {rms:.0f}px > moved {disp:.0f}px) — not motion", rms)
         return PASS(NAME, f"non-rigid (rms {rms:.2f}px, moved {disp:.1f}px)", rms)
     if disp < fail_min:
