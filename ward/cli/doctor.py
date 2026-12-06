@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
 
 from .. import __version__, cameras, probe, ui
 from ..engine import config as cfgmod
@@ -138,14 +139,31 @@ def cmd_doctor(args) -> int:
         ui.warn(n)
 
     ui.section("Engine")
-    py, dlib_ok = probe.python_shadowed()
-    if dlib_ok:
-        ui.ok(f"`python3` on PATH ({py}) can import dlib + cv2")
-    elif os.path.realpath(py) != os.path.realpath("/usr/bin/python3"):
-        ui.fail(f"`python3` on PATH is {py} and cannot import dlib/cv2 (a pyenv/mise/conda Python shadows the system one)"); problems += 1
-    else:   # the system Python itself lacks dlib (not packaged on most distros): optional now
-        ui.warn(f"{py} cannot import dlib: the dlib recogniser is unavailable (ArcFace + YuNet still work)")
+    # dlib is OPTIONAL (ArcFace + YuNet work without it). What matters is whether WARD'S OWN runtime
+    # can import it — NOT whichever python3 is on PATH. A packaged ward (deb/rpm/nix) pins its own
+    # interpreter via the ward-auth wrapper, so on NixOS the PATH python3 is unrelated and the old
+    # PATH-based check false-alarmed "cannot import dlib" even though ward's python had it. cv2 is
+    # already imported above (the camera section), so only dlib is in question here.
+    try:
+        import dlib  # noqa: F401
+        dlib_here = True
+    except Exception:
+        dlib_here = False
+    reco = (cfg.get("recognition") or {}).get("recogniser", "dlib")
+    if dlib_here:
+        ui.ok(f"dlib available to ward's runtime ({sys.executable}) — the dlib recogniser is available")
+    elif reco == "dlib":
+        ui.fail(f"recogniser = dlib but ward's runtime ({sys.executable}) cannot import dlib — unlock would fail"); problems += 1
+        ui.tip("switch with `sudo ward recogniser use arcface`, or provide python3-dlib to ward's interpreter")
+    else:
+        ui.warn(f"dlib not importable in ward's runtime: the dlib recogniser is unavailable (ArcFace + YuNet in use)")
         ui.tip(__import__("ward.distro", fromlist=["hint"]).hint("dlib"))
+    # source/pip-install caveat only: warn about a shadowing PATH python iff ward is ACTUALLY running
+    # under it (sys.executable == the PATH python3) and it lacks dlib — never for a pinned wrapper.
+    py, py_ok = probe.python_shadowed()
+    if not dlib_here and not py_ok and os.path.realpath(py) == os.path.realpath(sys.executable) \
+            and os.path.realpath(py) != os.path.realpath("/usr/bin/python3"):
+        ui.tip(f"`python3` on PATH ({py}) is ward's own runtime and lacks dlib — a pyenv/mise/conda python may be shadowing the system one")
     from ..engine.liveness import antispoof_cnn
     _as_ok, _ = antispoof_cnn.verify()
     if not _as_ok:
