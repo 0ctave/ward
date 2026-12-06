@@ -50,6 +50,15 @@ class Channels(unittest.TestCase):
         self.assertEqual(lines, [feedback.LOOKING, feedback.HOLD, feedback.HOLD_STILL, feedback.result_text("no-match")])
         self.assertEqual(err.getvalue(), "")
 
+    def test_reposition_hint_reaches_the_pam_channel(self):
+        out, err = io.StringIO(), io.StringIO()
+        fb = feedback.Feedback("octave", {"notify": "off"}, err=err, out=out, env={"PAM_TYPE": "auth", "PAM_SERVICE": "gdm-password"})
+        fb.start()
+        fb.event("face")
+        fb.event("reposition", reason="too_close")
+        fb.finish(Outcome(False, "no-match", "octave", 0.70, elapsed_ms=2500))
+        self.assertIn(feedback.REPOSITION, out.getvalue().splitlines())
+
     def test_silent_reasons_say_nothing_after_looking(self):
         out = io.StringIO()
         fb = feedback.Feedback("octave", {"notify": "off"}, out=out, err=io.StringIO(), env={"PAM_TYPE": "auth"})

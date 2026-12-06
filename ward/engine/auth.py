@@ -223,6 +223,7 @@ class Engine:
         primary = "ir" if "ir" in devices else "rgb"
         self._shadow_done = None
         self._shadow_retries = 0
+        self._reposition_said = False
         self._recorder = None
         self._this_accepted = False
         self._rec_broken = False
@@ -322,6 +323,14 @@ class Engine:
                         all_dark = False
                 if "ir" in fs:
                     ir_means.append(obs["ir"][-1].quality.mean)
+                # Persistently blown IR face: on this class of module the IR emitter is a fixed,
+                # bright switch (not dimmable) and the camera has no exposure control, so a face too
+                # close to the LED saturates — unrecognisable, and no software knob can fix it. The
+                # one actionable fix is distance, so tell the user to move back (once per attempt).
+                if (not self._reposition_said and "ir" in devices and n_sets >= 3
+                        and sum(o.light == "blown" for o in obs["ir"][-3:]) >= 3):
+                    self._reposition_said = True
+                    self.emit("reposition", reason="too_close")
                 # adaptive primary (DESIGN §10): IR is preferred, but if its face is dark/unusable
                 # (emitter off, too far for the LEDs) while RGB sees the face well, RGB carries this attempt
                 if primary == "ir" and "rgb" in devices and n_sets >= 3:
