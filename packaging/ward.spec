@@ -6,7 +6,7 @@
 %global debug_package %{nil}
 
 Name:           ward
-Version:        0.5.0
+Version:        0.6.0
 Release:        1%{?dist}
 Summary:        Reliable face unlock for login, sudo and polkit
 License:        MIT
@@ -85,6 +85,9 @@ fi
 %dir %attr(0700,root,root) %{_sysconfdir}/ward/models
 
 %changelog
+* Mon Dec 07 2026 octave <0ctave@users.noreply.github.com> - 0.6.0-1
+- see CHANGELOG.md
+
 * Wed Oct 28 2026 octave <0ctave@users.noreply.github.com> - 0.5.0-1
 - Release 0.5.0: packaging for AUR, COPR and a Debian/Ubuntu source package (see CHANGELOG.md)
 

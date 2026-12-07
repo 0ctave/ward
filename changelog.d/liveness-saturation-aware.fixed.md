@@ -1,3 +1,0 @@
-- Liveness voters are now robust to an over-exposed (blown) IR face — the dominant real-world failure in the attempt log (30–53% of face pixels clipped at 255), which broke recognition *and* made the liveness voters misfire:
-  - The shadow (emitter-toggle) test ABSTAINS instead of FAILing on a saturated face. Clipped pixels read 255 in both toggle frames, so a blown genuine face shows a uniform delta and used to read as a flat-surface spoof (`spoof:shadow`); saturation now suspends the test rather than failing it.
-  - The motion voter ABSTAINS instead of PASSing when the optical-flow residual exceeds the displacement (`rms > moved`) — incoherent tracking on a lost/blown face scattering points, not the non-rigid motion of a real head.
