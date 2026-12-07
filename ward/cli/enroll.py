@@ -105,8 +105,8 @@ def cmd_enroll(args) -> int:
             # ONE window: enroll + calibrate in a single guided sweep (the fused setup)
             from .. import gui
             if not getattr(args, "stream_ui", False):
-                ui.info("A window opens. Follow the arrow to bring your face into each target ring; it registers")
-                ui.info("your face and tunes the gate in one pass. Enter skips a pose, Esc cancels.")
+                ui.info("A window opens. A coach demonstrates each pose — copy it; your face registers")
+                ui.info("and the gate is tuned in one pass. Enter skips a pose, Esc cancels.")
             try:
                 ui_models = models if cfg["recognition"]["detector"] != "cnn" else Models("yunet", 320, recogniser=models.recogniser_kind)
                 from ..engine import calibration as cal
