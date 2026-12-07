@@ -178,24 +178,39 @@ class Capture:
     def spectra(self) -> list[str]:
         return list(self.caps)
 
-    def read_set(self) -> dict[str, Frame]:
-        """The newest frame of every camera (waits for one fresh frame of the first camera),
-        dropped to the newer one if they are more than SYNC_TOLERANCE_MS apart."""
+    def read_set(self, sync: bool = True) -> dict[str, Frame]:
+        """The newest frame of every camera.
+
+        sync=True (DEFAULT — the auth path and the liveness voters): wait for one fresh frame of
+        the first (IR) camera, pair the others to it, and drop any frame more than
+        SYNC_TOLERANCE_MS older so IR and RGB are simultaneous. cross_spectrum and shadow
+        liveness depend on this pairing — do not change it.
+
+        sync=False (opt-in, non-auth callers only — emitter probe, enrollment pose sampling):
+        return the newest not-yet-returned frame of EACH camera independently, with no
+        IR-synced dropping. When IR and RGB share one USB bus the RGB stream runs much slower
+        than IR; under sync=True almost every RGB frame loses the tolerance test against a
+        fresher IR frame and is discarded. sync=False keeps whatever each camera has produced,
+        so a per-spectrum sampler sees RGB at its real rate."""
         if self.lost:
             raise CaptureError(self.lost)      # no camera left: the caller ends the attempt (fail open)
         self._absorb_late()
         out: dict[str, Frame] = {}
         first = True
         for spectrum, r in self.readers.items():
-            fr, seq = r.latest(self._seen[spectrum] if first else -1)
-            first = False
+            if sync:
+                fr, seq = r.latest(self._seen[spectrum] if first else -1)
+                first = False
+            else:
+                # independent per camera: the newest frame this caller has not seen yet, no pairing
+                fr, seq = r.latest(self._seen[spectrum])
             if fr is None:
                 continue
             self._seen[spectrum] = seq
             out[spectrum] = fr
         if "ir" in out and self._watch(out["ir"]):
             return {}
-        if len(out) == 2:
+        if sync and len(out) == 2:
             ts = [f.t for f in out.values()]
             if (max(ts) - min(ts)) * 1000 > SYNC_TOLERANCE_MS:
                 # keep the newer one only; the pair is not simultaneous

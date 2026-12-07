@@ -66,7 +66,10 @@ def capture_pose(cap: Capture, models: Models, cams: dict, seconds: float = 1.2)
     small = {s: 0 for s in cap.spectra}
     t_end = time.monotonic() + seconds
     while time.monotonic() < t_end:
-        fs = cap.read_set()
+        # sync=False: sample each spectrum independently. This step embeds per spectrum and does
+        # not need an IR/RGB pair, so it must not discard the slower RGB stream when the two
+        # cameras share one USB bus (issue #31).
+        fs = cap.read_set(sync=False)
         for s, fr in fs.items():
             res.frames += 1
             q = measure(fr.gray, models.max_height)

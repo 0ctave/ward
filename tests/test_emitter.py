@@ -1,15 +1,19 @@
 """Emitter control (roadmap L1): tool-file parsing, OFF-state discovery, toggle bench, shadow pair."""
+import itertools
 import os
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
+import cv2
 import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from ward.engine import emitter
+from ward.engine.capture import Frame
 
 TOOL_FILE = """- status: start
   unit: 4
@@ -156,6 +160,51 @@ class Levels(unittest.TestCase):
         self.assertEqual(vals, sorted(vals))
         self.assertLess(means[0], means[-1])                         # low values are dimmer
         self.assertEqual(xu.cur[(5, 2)], b"\x19")                    # left at full ON
+
+
+def _frame(spectrum: str, mean: int) -> Frame:
+    g = np.full((40, 40), mean, np.uint8)
+    return Frame(spectrum, time.monotonic(), g, cv2.cvtColor(g, cv2.COLOR_GRAY2RGB))
+
+
+class _SeqCap:
+    """A Capture stand-in cycling a fixed IR-brightness sequence beside a steady RGB frame."""
+
+    def __init__(self, ir_means, rgb_mean):
+        self._it = itertools.cycle(ir_means)
+        self.rgb_mean = rgb_mean
+        self.sync_seen = []
+
+    def read_set(self, sync=True):
+        self.sync_seen.append(sync)
+        return {"ir": _frame("ir", next(self._it)), "rgb": _frame("rgb", self.rgb_mean)}
+
+
+class _NoFace:
+    """detect() never finds a face: the verdict must rest on the brightest IR frame alone."""
+
+    def detect(self, gray):
+        return None
+
+
+class EmitterWindow(unittest.TestCase):
+    """Issue #31: the firmware lights the IR LED on alternate frames (~3 then ~95). A single-frame
+    verdict flips between 'works' and 'not firing'; judge by the brightest of the last N frames."""
+
+    def _run(self, ir_means, rgb_mean):
+        from ward import gui
+        cap = _SeqCap(ir_means, rgb_mean)
+        state, msg = gui.emitter_check(cap, _NoFace(), gui=False, seconds=0.05)
+        return state, msg, cap
+
+    def test_alternating_bright_dark_reads_lit(self):
+        state, msg, cap = self._run([3, 95], rgb_mean=20)   # dark room, LED lit every other frame
+        self.assertEqual(state, "ok", msg)
+        self.assertTrue(cap.sync_seen and not any(cap.sync_seen))   # emitter_check must use sync=False
+
+    def test_steady_dark_reads_not_firing(self):
+        state, msg, _ = self._run([3, 4], rgb_mean=20)      # dark room, IR never lights
+        self.assertEqual(state, "dead", msg)
 
 
 if __name__ == "__main__":
