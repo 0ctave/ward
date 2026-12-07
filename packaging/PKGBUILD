@@ -10,7 +10,7 @@
 # the stage.sh path — the package() step itself is offline.
 # Same layout as packaging/stage.sh under /usr. Never edits PAM: run `sudo ward setup`.
 pkgname=ward
-pkgver=0.5.0
+pkgver=0.6.0
 pkgrel=1
 pkgdesc="Reliable face unlock for login, sudo and polkit"
 arch=('x86_64' 'aarch64')
