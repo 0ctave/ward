@@ -31,6 +31,7 @@ gi.require_version("Adw", "1")
 import cairo  # noqa: E402  (pycairo, part of python3-gi's dependencies)
 from gi.repository import Adw, Gdk, GLib, Gtk  # noqa: E402
 
+from . import coach as coachmod  # noqa: E402
 from .engine import pose as posemod  # noqa: E402
 
 KEY_ENTER, KEY_ESC, KEY_Q = "enter", "esc", "q"
@@ -316,6 +317,45 @@ class Preview(Gtk.Overlay):
         cr.stroke()
 
 
+class CoachView(Gtk.DrawingArea):
+    """The enrol coach: a shield-headed guide that demonstrates the target pose for the user to
+    copy (see `ward.coach`). A thin shell — all drawing is the pure-Cairo `coach.draw`, so it is
+    verified by rendering to PNG, not through this widget. Theme-adaptive: `accent` + `dark` come
+    from libadwaita at realize. Driven by `set_pose(yaw, pitch, cue, progress, ok)` each frame."""
+
+    def __init__(self, width: int, height: int):
+        super().__init__()
+        self.set_size_request(width, height)
+        self.set_draw_func(self._draw)
+        self.accent = (0.21, 0.52, 0.89)
+        self.dark = True
+        self.yaw = self.pitch = 0.0
+        self.cue = "centre"
+        self.progress = 0.0
+        self.ok = False
+        self._t0 = time.monotonic()
+        self._anim = None
+
+    def set_pose(self, yaw, pitch, cue="centre", progress: float = 0.0, ok: bool = False) -> None:
+        self.yaw = yaw or 0.0
+        self.pitch = pitch or 0.0
+        self.cue = cue or "centre"
+        self.progress = progress or 0.0
+        self.ok = bool(ok)
+        if self._anim is None:                       # a throb/pulse ticker, like Preview's
+            self._anim = GLib.timeout_add(40, lambda: (self.queue_draw(), True)[1])
+        self.queue_draw()
+
+    def stop(self) -> None:
+        if self._anim is not None:
+            GLib.source_remove(self._anim); self._anim = None
+
+    def _draw(self, area, cr, W, H):
+        coachmod.draw(cr, W, H, yaw=self.yaw, pitch=self.pitch, cue=self.cue,
+                      progress=self.progress, ok=self.ok, accent=self.accent,
+                      dark=self.dark, t=time.monotonic() - self._t0)
+
+
 class CoverageView(Gtk.DrawingArea):
     """2-D pose map. The coverage field (a 2° Gaussian grid) is upsampled to pixel resolution
     with bicubic interpolation and drawn as a soft luminous accent field with one faint
@@ -533,7 +573,9 @@ class _Shell:
         from .display import user_wayland_env
         for k, v in user_wayland_env().items():
             os.environ.setdefault(k, v)
-        os.environ.setdefault("GSK_RENDERER", "ngl")
+        # the GL renderer was renamed "ngl" -> "gl" in GTK 4.14; use the new name where it exists
+        os.environ.setdefault("GSK_RENDERER",
+                              "gl" if (Gtk.get_major_version(), Gtk.get_minor_version()) >= (4, 14) else "ngl")
         if os.geteuid() == 0:
             os.environ.setdefault("GTK_A11Y", "none")
         if not Gtk.init_check():
@@ -1175,10 +1217,15 @@ class CalibrateWindow(_Shell):
             getattr(outer, f"set_margin_{side}")(20)
         self.root.append(outer)
 
-        self.preview = Preview(pw, ph)
-        self.preview.set_hexpand(True)
-        # the short instruction sits as a chip over the top of the preview
-        self.overlay = Gtk.Overlay(); self.overlay.set_child(self.preview)
+        # the coach demonstrates each pose (big); the live camera is a small chip top-right so the
+        # user still sees themselves. Guidance lives on the coach, not drawn over the user's face.
+        self.coach = CoachView(pw, ph)
+        self.coach.set_hexpand(True)
+        self.preview = Preview(max(120, int(pw * 0.28)), max(72, int(ph * 0.28)))
+        self.preview.set_halign(Gtk.Align.END); self.preview.set_valign(Gtk.Align.START)
+        self.preview.set_margin_top(12); self.preview.set_margin_end(12)
+        self.overlay = Gtk.Overlay(); self.overlay.set_child(self.coach)
+        self.overlay.add_overlay(self.preview)
         self.word = Gtk.Label(); self.word.add_css_class("fu-cue-word")
         self.word.set_halign(Gtk.Align.CENTER); self.word.set_valign(Gtk.Align.START); self.word.set_margin_top(14)
         # the intro is a multi-line card; wrap it (harmless in the run phase — the short cue words don't wrap)
@@ -1211,9 +1258,37 @@ class CalibrateWindow(_Shell):
         self.btn_glasses.set_hexpand(True)
         actions.append(self.btn_cancel); actions.append(self.btn_glasses); actions.append(self.btn_next)
         outer.append(actions)
+        self._accent_probe = Gtk.Label(); self._accent_probe.add_css_class("accent"); self._accent_probe.set_visible(False)
+        outer.append(self._accent_probe)
         self.body = outer                   # the manager app re-parents this into its own window
-        self._phase = None; self._pass_done_t = 0.0
-        self.win.connect("realize", lambda *_: setattr(self.preview, "accent", _rgba(self.win)))
+        self._phase = None; self._pass_done_t = 0.0; self.sound = True
+        self._gsound = None
+        self.win.connect("realize", self._themed)
+
+    def _themed(self, *_) -> None:
+        """Pick up the user's theme: accent from an .accent-styled probe, dark from libadwaita."""
+        acc = _rgba(self._accent_probe)
+        self.preview.accent = acc
+        self.coach.accent = acc
+        try:
+            self.coach.dark = Adw.StyleManager.get_default().get_dark()
+        except Exception:
+            pass
+
+    def _chime(self) -> None:
+        """A discreet confirmation chime. Fail-soft: silent if the runtime has no sound library
+        (ward's closure currently ships none) — never the harsh system bell."""
+        if not getattr(self, "sound", True):
+            return
+        try:
+            import gi as _gi
+            _gi.require_version("GSound", "1.0")
+            from gi.repository import GSound
+            if self._gsound is None:
+                self._gsound = GSound.Context(); self._gsound.init()
+            self._gsound.play_simple({GSound.ATTR_EVENT_ID: "complete"})
+        except Exception:
+            pass
 
     def _ensure_dots(self, n: int) -> None:
         if len(self._dot_widgets) == n:
@@ -1229,7 +1304,7 @@ class CalibrateWindow(_Shell):
             return
         self._phase = phase
         self.summary.set_visible(phase == "done")
-        self.bar.set_visible(False)              # the ring on the face carries progress; no duplicate bar
+        self.bar.set_visible(False)              # the coach's hold-ring carries progress; no duplicate bar
         self.dots.set_visible(phase != "done")
         self.count.set_visible(phase == "measuring")   # "Step N of M" only during the sweep
         self.btn_next.set_label({"intro": "Start", "measuring": "Skip pass", "done": "Finish"}.get(phase, "Start"))
@@ -1260,6 +1335,7 @@ class CalibrateWindow(_Shell):
             self.btn_cancel.set_visible(phase != "done")
             if phase == "intro":
                 self.preview.set_cue(None, False, 0.0)
+                self.coach.set_pose(0.0, 0.0, "centre", 0.0, False)
                 self.word.set_label(s.get("intro_text") or "Sit comfortably in your usual light")
                 if s.get("manual_start"):
                     _set_pill(self.pill_over, "Press Start when ready", "")
@@ -1275,6 +1351,7 @@ class CalibrateWindow(_Shell):
                 return False
             if phase == "done":
                 self.preview.set_cue(None, False, 0.0)
+                self.coach.set_pose(0.0, 0.0, "centre", 1.0, bool(s.get("ok", True)))
                 self.word.set_label(s.get("headline", "Done"))
                 self.summary.set_label(s.get("summary", ""))
                 left = s.get("closing_in")
@@ -1285,10 +1362,14 @@ class CalibrateWindow(_Shell):
                 return False
             if s.get("pass_done"):
                 self._pass_done_t = time.monotonic()
+                self._chime()
             cue = s.get("cue", "centre")
-            ring = {"segs": s["ring_segs"], "done": s.get("ring_done", []),
-                    "active": s.get("ring_active"), "hub_done": s.get("hub_done", False)} if s.get("style") == "ring" else None
-            self.preview.set_cue(cue, bool(ok), s.get("progress", 0.0), s.get("pose"), s.get("target"), ring=ring)
+            # the coach demonstrates the TARGET pose (display space) for the user to copy; the live
+            # camera chip carries no cue overlay. Works for both the guided and ring styles — the
+            # ring's active segment is just the current target.
+            tgt = s.get("target") or (0.0, 0.0)
+            self.coach.set_pose(tgt[0], tgt[1], cue, s.get("progress", 0.0), bool(ok))
+            self.preview.set_cue(None, False, 0.0)
             # the word follows the arrow (rule 5: direction is decided only in cue_direction, no new sign):
             # "Ease back a little" on an overshoot, "Hold still" once on-target and filling, else the cue.
             direction = cue_direction(cue, s.get("pose"), s.get("target"))
@@ -1319,3 +1400,4 @@ class CalibrateWindow(_Shell):
 
     def on_close(self) -> None:
         self.preview.stop()
+        self.coach.stop()

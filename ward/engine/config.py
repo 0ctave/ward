@@ -37,7 +37,7 @@ DEFAULTS: dict[str, dict[str, Any]] = {
     "emitter": {"unit": 0, "selector": 0, "on": "", "off": ""},
     "behaviour": {"abort_if_ssh": True, "tty_login": False,
                   "learn": True, "learn_max_dist": 0.30, "learn_min_novelty": 0.25, "learn_per_bin": 2, "learn_max_total": 12,
-                  "notify": "accept", "skip_login": False, "record_dir": "", "record_cap": 10, "record_which": "all"},
+                  "notify": "accept", "sound": True, "skip_login": False, "record_dir": "", "record_cap": 10, "record_which": "all"},
     "security": {"policy": "balanced", "policy_sudo": "", "policy_polkit": "", "policy_login": "", "policy_unlock": "",
                  "lockout_failures": 0, "lockout_minutes": 15},
 }
@@ -49,7 +49,7 @@ _COMMENTS = {
     "timing": "Milliseconds. settle_ms > 0 waits for auto-exposure before the window (not needed with YuNet).",
     "security": "policy = convenience | balanced | strict (`ward tune policy X`); policy_<service> overrides it for sudo / polkit / login / unlock ('' = default, 'off' = disabled there). lockout_failures liveness FAILs within lockout_minutes pause face unlock (password unaffected); 0 = never.",
     "emitter": "The IR LED control found by `ward emitter probe` (UVC extension unit; on/off = comma-separated bytes). unit 0 = use linux-enable-ir-emitter's instruction instead.",
-    "behaviour": "learn: after a confident accept (raw <= learn_max_dist, liveness passed) store the live embedding as a learned model when it is novel (>= learn_min_novelty from existing ones), max learn_per_bin per pose bin and learn_max_total per spectrum; distance is measured against enrolled models only, and a single-frame accept never learns. notify: desktop notification after an attempt — accept | all | off. skip_login: leave the FIRST login of a session to the password; tty_login: allow face unlock on text consoles (off by default).",
+    "behaviour": "learn: after a confident accept (raw <= learn_max_dist, liveness passed) store the live embedding as a learned model when it is novel (>= learn_min_novelty from existing ones), max learn_per_bin per pose bin and learn_max_total per spectrum; distance is measured against enrolled models only, and a single-frame accept never learns. notify: desktop notification after an attempt — accept | all | off. sound: a discreet confirmation chime in the enrol coach window (on by default; silent if the runtime has no sound library). skip_login: leave the FIRST login of a session to the password; tty_login: allow face unlock on text consoles (off by default).",
 }
 
 

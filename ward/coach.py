@@ -1,0 +1,188 @@
+"""The enrol *coach*: a shield-headed guide that demonstrates each pose for the user to copy.
+
+Pure Cairo, no GTK — so it renders to a plain ImageSurface for PNG verification (GNOME 46
+blocks D-Bus screenshots) and `appui.CoachView` is only a thin DrawingArea around `draw()`.
+
+Design (see the design mock): the head is the ward shield (brand tie-in); it reads as a real
+3-D turn via two depth planes — the **face** (eyes + mouth) shifts more than the **silhouette**
+behind it — plus an asymmetric yaw pivot (the near edge is anchored, the far edge recedes) and a
+pitch foreshorten. One throbbing arrow points the way, a ring fills while the pose is held, and a
+green check confirms. Lean-in/out grow/shrink the head; the light pass shows a sun.
+
+Everything here is DISPLAY space already (rule 5: `gui.to_display` applies the mirror sign exactly
+once, upstream). `yaw < 0` = the user's left; `pitch > 0` = up. Colours derive from the libadwaita
+accent + light/dark (`accent`, `dark`), so the coach follows the user's theme; green is reserved
+for "held / done" status and never tracks the accent.
+"""
+from __future__ import annotations
+
+import math
+
+MAX_YAW, MAX_PITCH = 28.0, 24.0          # the SETUP_POSES extents; poses are clamped to these
+GREEN = (0.18, 0.76, 0.42)               # status only (held / confirmed), never the accent
+
+
+def _mix(a, b, t: float):
+    return (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t)
+
+
+def palette(accent, dark: bool):
+    """Shield fill / edge / glow from the theme accent. Dark: near-black fill, lightened edge.
+    Light: near-white fill, darkened edge. Glow is the accent itself (dimmed in light mode)."""
+    if dark:
+        return _mix(accent, (0, 0, 0), 0.88), _mix(accent, (1, 1, 1), 0.42), accent
+    return _mix(accent, (1, 1, 1), 0.86), _mix(accent, (0, 0, 0), 0.28), accent
+
+
+def _shield(cr, P):
+    """Append the shield outline (mock half-width 56) through the point-mapper P."""
+    cr.move_to(*P(-56, -58)); cr.line_to(*P(56, -58)); cr.line_to(*P(56, -16))
+    cr.curve_to(*P(56, 30), *P(32, 58), *P(0, 72))
+    cr.curve_to(*P(-32, 58), *P(-56, 30), *P(-56, -16))
+    cr.close_path()
+
+
+def arrow_flags(yaw: float, pitch: float, cue: str, dead: float = 6.0):
+    """Which directional arrows to show for a demonstrated pose (None for the special cues)."""
+    if cue in ("closer", "away", "light", "centre"):
+        return ()
+    out = []
+    if pitch > dead: out.append("up")
+    if pitch < -dead: out.append("down")
+    if yaw < -dead: out.append("left")
+    if yaw > dead: out.append("right")
+    return tuple(out)
+
+
+def draw(cr, W: int, H: int, *, yaw: float = 0.0, pitch: float = 0.0, cue: str = "centre",
+         progress: float = 0.0, ok: bool = False, accent=(0.21, 0.52, 0.89),
+         dark: bool = True, t: float = 0.0) -> None:
+    """Render one coach frame into `cr` (sized W×H). All geometry is placed in device space via the
+    two mappers below, so line widths stay crisp regardless of the pose scaling."""
+    panel, edge, glow = palette(accent, dark)
+    pulse = 0.5 + 0.5 * math.sin(t * 3.0)
+    throb = 1.0 + 0.12 * (0.5 + 0.5 * math.sin(t * 3.9))
+
+    lean = 1.14 if cue == "closer" else (0.88 if cue == "away" else 1.0)
+    hw = min(W, H) * 0.19                      # head half-width in device px
+    k = hw / 56.0 * lean                       # mock-units → device scale
+    cx, cy = W * 0.5, H * 0.52                  # a touch low: leaves the top band for the word label
+
+    ny = max(-1.0, min(1.0, yaw / MAX_YAW))
+    npi = max(-1.0, min(1.0, pitch / MAX_PITCH))
+    # A real 3-D rotation, not a squish: rotate each point about the vertical (yaw) and horizontal
+    # (pitch) axes, then project with weak perspective. The head is two depth planes — the face
+    # (eyes+mouth) sits in FRONT of the silhouette — so turning swings the near cheek toward the
+    # camera (magnified) while the far side recedes, and the face/nose slides into the turn
+    # (parallax). cos(a) gives the foreshorten and the perspective divide gives the keystone, both
+    # for free, so nothing is applied twice.
+    a = ny * 0.58                              # yaw angle, ~33° at the extent
+    b = -npi * 0.44                            # pitch angle (pitch>0 = look up → head tips back)
+    ca, sa = math.cos(a), math.sin(a)
+    cb, sb = math.cos(b), math.sin(b)
+    DEPTH = 205.0                              # weak-perspective camera distance (mock units)
+    ZSIL, ZFACE = 0.0, 22.0                    # plane depths; face in front → parallax + lead
+
+    def _proj(mx, my, z0):
+        x1 = mx * ca + z0 * sa                 # rotate about Y (yaw)
+        z1 = -mx * sa + z0 * ca
+        y2 = my * cb + z1 * sb                 # rotate about X (pitch)
+        z2 = -my * sb + z1 * cb
+        f = (DEPTH - z0) / (DEPTH - z2)        # perspective divide, normalised so rest = 1
+        return cx + k * x1 * f, cy + k * y2 * f, f
+
+    def S(mx, my):                             # silhouette plane
+        sxp, syp, _ = _proj(mx, my, ZSIL)
+        return sxp, syp
+
+    def F(mx, my):                             # face plane (in front → swings/leads more)
+        sxp, syp, _ = _proj(mx, my, ZFACE)
+        return sxp, syp
+
+    def U(mx, my):                             # ui layer around the head (arrows/ring), no pose
+        return cx + hw / 56.0 * mx, cy + hw / 56.0 * my
+
+    # soft accent glow behind the head
+    gr = cairo.RadialGradient(cx, cy, 0, cx, cy, hw * 1.9)
+    gr.add_color_stop_rgba(0.0, *glow, 0.18 * (0.6 + 0.4 * pulse))
+    gr.add_color_stop_rgba(1.0, *glow, 0.0)
+    cr.set_source(gr); cr.arc(cx, cy, hw * 1.9, 0, 2 * math.pi); cr.fill()
+
+    # hold ring (track + fill); grows/shrinks with lean so it always frames the head
+    Rring = hw * 1.62 * lean
+    cr.set_line_cap(cairo.LINE_CAP_ROUND)
+    cr.set_source_rgba(*edge, 0.14); cr.set_line_width(max(3.0, hw * 0.06))
+    cr.arc(cx, cy, Rring, 0, 2 * math.pi); cr.stroke()
+    if ok:
+        cr.set_source_rgba(*GREEN, 0.98); cr.set_line_width(max(3.5, hw * 0.07))
+        cr.arc(cx, cy, Rring, 0, 2 * math.pi); cr.stroke()
+        cr.set_source_rgba(*GREEN, 0.14 + 0.16 * pulse); cr.set_line_width(max(6.0, hw * 0.13))
+        cr.arc(cx, cy, Rring, 0, 2 * math.pi); cr.stroke()
+    elif progress > 0:
+        cr.set_source_rgba(*glow, 0.95); cr.set_line_width(max(3.5, hw * 0.07))
+        cr.arc(cx, cy, Rring, -math.pi / 2, -math.pi / 2 + 2 * math.pi * min(1.0, progress)); cr.stroke()
+
+    # silhouette: glow underlay then the solid shield
+    _shield(cr, S); cr.set_source_rgba(*glow, 0.20); cr.set_line_width(max(6.0, hw * 0.20))
+    cr.set_line_join(cairo.LINE_JOIN_ROUND); cr.stroke()
+    _shield(cr, S); cr.set_source_rgba(*panel, 1.0); cr.fill_preserve()
+    cr.set_source_rgba(*edge, 1.0); cr.set_line_width(max(1.6, hw * 0.046)); cr.stroke()
+
+    # face plane: eyes + mouth (no brows/nose — kept minimal, both on one plane). Each eye squashes
+    # to an ellipse under the same projection as the face, so the far eye reads smaller as it turns.
+    er = max(2.0, hw * 0.09)
+    cr.set_source_rgba(*edge, 1.0)
+    for ex in (-20.0, 20.0):
+        ecx, ecy, f = _proj(ex, -18.0, ZFACE)
+        cr.save(); cr.translate(ecx, ecy); cr.scale(max(0.2, ca * f), max(0.2, cb * f))
+        cr.arc(0.0, 0.0, er, 0, 2 * math.pi); cr.fill(); cr.restore()
+    cr.set_source_rgba(*edge, 1.0); cr.set_line_width(max(2.0, hw * 0.06)); cr.set_line_cap(cairo.LINE_CAP_ROUND)
+    cr.move_to(*F(-14.0, 14.0)); cr.curve_to(*F(-5.0, 20.0), *F(5.0, 20.0), *F(14.0, 14.0)); cr.stroke()
+
+    # directional arrows (filled triangles that throb), one per active component
+    def _tri(mx, my, dirn):
+        ax, ay = U(mx, my)
+        s = max(7.0, hw * 0.21) * throb
+        shp = {"up": [(0, -1), (1, 0.7), (-1, 0.7)], "down": [(0, 1), (1, -0.7), (-1, -0.7)],
+               "left": [(-1, 0), (0.7, 1), (0.7, -1)], "right": [(1, 0), (-0.7, 1), (-0.7, -1)]}[dirn]
+        cr.move_to(ax + shp[0][0] * s, ay + shp[0][1] * s)
+        for px, py in shp[1:]:
+            cr.line_to(ax + px * s, ay + py * s)
+        cr.close_path()
+        cr.set_source_rgba(*accent, 0.92); cr.set_line_join(cairo.LINE_JOIN_ROUND)
+        cr.set_line_width(max(2.0, hw * 0.05)); cr.fill_preserve(); cr.stroke()
+
+    if not ok:
+        for d in arrow_flags(yaw, pitch, cue):
+            _tri({"up": 0, "down": 0, "left": -106, "right": 106}[d],
+                 {"up": -106, "down": 106, "left": 4, "right": 4}[d], d)
+        if cue in ("closer", "away"):          # lean: chevrons converging (in) or diverging (out)
+            inward = cue == "closer"
+            for sign in (-1, 1):
+                bx = sign * (74 if inward else 96)
+                tipx = bx + sign * (-16 if inward else 16)
+                cr.set_source_rgba(*accent, 0.9); cr.set_line_width(max(3.0, hw * 0.09))
+                cr.set_line_cap(cairo.LINE_CAP_ROUND); cr.set_line_join(cairo.LINE_JOIN_ROUND)
+                cr.move_to(*U(bx, -14 + sign * 0)); cr.line_to(*U(tipx, 0)); cr.line_to(*U(bx, 14))
+                cr.stroke()
+        elif cue == "light":                   # a small sun above the head
+            lx, ly = U(0, -118); lr = hw * 0.26
+            cr.set_source_rgba(*accent, 0.9); cr.set_line_width(max(3.0, hw * 0.08))
+            cr.arc(lx, ly, lr, 0, 2 * math.pi); cr.stroke()
+            for j in range(8):
+                a = j * math.pi / 4 + t * 0.6
+                cr.move_to(lx + math.cos(a) * lr * 1.5, ly + math.sin(a) * lr * 1.5)
+                cr.line_to(lx + math.cos(a) * lr * 2.1, ly + math.sin(a) * lr * 2.1)
+            cr.set_line_width(max(2.0, hw * 0.06)); cr.stroke()
+
+    # confirm check, top-right of the head
+    if ok:
+        bx, by = U(52, -52); br = max(10.0, hw * 0.30)
+        cr.arc(bx, by, br, 0, 2 * math.pi); cr.set_source_rgba(*GREEN, 1.0); cr.fill()
+        cr.set_source_rgba(1, 1, 1, 1.0); cr.set_line_width(max(2.4, br * 0.22))
+        cr.set_line_cap(cairo.LINE_CAP_ROUND); cr.set_line_join(cairo.LINE_JOIN_ROUND)
+        cr.move_to(bx - br * 0.42, by); cr.line_to(bx - br * 0.08, by + br * 0.38); cr.line_to(bx + br * 0.5, by - br * 0.42)
+        cr.stroke()
+
+
+import cairo  # noqa: E402  (kept at the foot so the module docstring leads; cairo is the only dep)
