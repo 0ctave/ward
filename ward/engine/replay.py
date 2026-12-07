@@ -83,7 +83,9 @@ class ReplayCapture:
             out[s] = Frame(s, time.monotonic(), gray, rgb)
         return out
 
-    def read_set(self) -> dict[str, Frame]:
+    def read_set(self, sync: bool = True) -> dict[str, Frame]:
+        # Recorded sets are already paired; sync is accepted for interface parity (non-auth
+        # callers pass sync=False) and does not change what a replay serves.
         if self.pos >= len(self.index):
             if not self.loop:
                 time.sleep(0.01)              # like a camera with no new frame yet

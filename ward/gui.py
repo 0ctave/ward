@@ -9,6 +9,7 @@ import os
 
 import queue
 import time
+from collections import deque
 from dataclasses import dataclass, field
 
 import cv2
@@ -29,6 +30,7 @@ SAMPLES_PER_POSE = 6          # guided window: frames per pose model, spread ove
 CELL_DONE = 2                 # samples of the primary spectrum that mark a cell as filled
 SAMPLE_EVERY_MS = 120         # embeddings are computed at most this often
 MAX_TRACKS = 900              # landmark frames kept for the post-calibration (≈30 s)
+EMITTER_WINDOW = 8            # some firmwares light the IR LED on alternate frames (brightness ~3/~95); judge by the brightest of this many
 COL_TXT = (235, 235, 235)
 
 
@@ -603,13 +605,28 @@ def emitter_check(cap: Capture, models: Models, gui: bool = True, seconds: float
         except disp.DisplayUnavailable:
             screen = None
 
+    recent: deque[tuple[float, "object"]] = deque(maxlen=EMITTER_WINDOW)   # (ir mean, ir Frame)
+    last_rgb: dict = {"frame": None}
+
     def evaluate():
-        fs = cap.read_set()
-        if "ir" not in fs:
+        # sync=False so the slow RGB stream is not dropped against the faster IR one on a
+        # shared-USB module (issue #31); RGB is kept across reads since it may not refresh
+        # every iteration.
+        fs = cap.read_set(sync=False)
+        if "rgb" in fs:
+            last_rgb["frame"] = fs["rgb"]
+        if "ir" in fs:
+            ir = fs["ir"]
+            recent.append((float(ir.gray.mean()), ir))
+        if not recent:
             return None
-        ir = fs["ir"]; rgb = fs.get("rgb")
+        # Judge by the BRIGHTEST recent IR frame: some firmwares light the LED only on alternate
+        # frames, so a single frame flips between "works" and "not firing" (issue #31). The lit
+        # frame is the brightest; detect the face on it too.
+        ir_mean, ir = max(recent, key=lambda t: t[0])
+        rgb = last_rgb["frame"]
         box = models.detect(ir.gray)
-        result["state"], result["msg"] = emitter_verdict(float(ir.gray.mean()), box is not None, float(rgb.gray.mean()) if rgb else None)
+        result["state"], result["msg"] = emitter_verdict(ir_mean, box is not None, float(rgb.gray.mean()) if rgb else None)
         return ir, rgb, box
 
     def step():
