@@ -46,7 +46,8 @@ SPOOF_VOTERS = ("cross", "shadow", "cnn")   # a FAIL from these is sticky for th
 SPOOF_TAIL_BYTES = 1 << 20
 SERVICE_KEYS = {"sudo": "policy_sudo", "sudo-i": "policy_sudo", "su": "policy_sudo", "su-l": "policy_sudo", "doas": "policy_sudo",
                 "polkit-1": "policy_polkit", "gdm-password": "policy_unlock", "kde": "policy_unlock", "sddm": "policy_login",
-                "lightdm": "policy_login", "login": "policy_login", "greetd": "policy_login"}
+                "lightdm": "policy_login", "login": "policy_login", "greetd": "policy_login",
+                "cosmic-greeter": "policy_login"}
 
 
 def level_for(cfg: dict, service: str = "") -> str:

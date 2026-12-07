@@ -107,7 +107,7 @@ static const char *item_str(pam_handle_t *pamh, int type) {
  * unlock a keyring. Mirrors the login/unlock services in ward/engine/policy.py SERVICE_KEYS — an
  * unlisted greeter simply skips the auto-unlock (the keyring falls back to its own prompt). */
 static int is_login_service(const char *svc) {
-    static const char *login[] = { "gdm-password", "sddm", "lightdm", "login", "greetd", "kde", NULL };
+    static const char *login[] = { "gdm-password", "sddm", "lightdm", "login", "greetd", "cosmic-greeter", "kde", NULL };
     for (int i = 0; login[i]; i++) if (!strcmp(svc, login[i])) return 1;
     return 0;
 }

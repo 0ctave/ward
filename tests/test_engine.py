@@ -304,6 +304,23 @@ class PamTests(unittest.TestCase):
         self.assertEqual(pam.render_disabled(out), ubuntu)
         self.assertEqual(pam.render_enabled(self.SAMPLE, native=True).count("pam_ward.so"), 1)
 
+    def test_native_line_carries_resolved_helper_path(self):
+        """The native line must pin helper=<resolved ward-auth>: the module defaults to
+        /usr/local/bin/ward-auth, so a /usr package install would otherwise find no helper and
+        fall through to the password (issue #30). ENGINE follows the install prefix."""
+        out = pam.render_enabled(self.SAMPLE, native=True)
+        native = next(ln for ln in out.splitlines() if "pam_ward.so" in ln)
+        self.assertIn(f"helper={pam.ENGINE}", native)
+        self.assertTrue(pam.ENGINE.endswith("/bin/ward-auth"))
+        # simulate the PPA bug on disk: a native line with no helper= is upgraded in place
+        broken = ("auth\t[success=3 default=ignore]\tpam_ward.so\t# ward\n"
+                  "auth\t[success=2 default=ignore]\tpam_unix.so\n"
+                  "auth\trequisite\t\t\tpam_deny.so\n")
+        fixed = pam.render_enabled(broken, native=True)
+        self.assertEqual(fixed.count("pam_ward.so"), 1)
+        self.assertIn(f"helper={pam.ENGINE}", fixed.splitlines()[0])
+        self.assertEqual(pam.render_enabled(fixed, native=True), fixed)        # idempotent
+
     def test_status_ignores_commented_howdy(self):
         import os, tempfile
         f = tempfile.NamedTemporaryFile("w", delete=False, suffix=".pam"); f.write("#auth\t[success=3 default=ignore]\tpam_howdy.so\nauth\trequired\tpam_unix.so\n"); f.close()

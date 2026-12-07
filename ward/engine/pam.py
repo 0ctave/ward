@@ -69,7 +69,11 @@ def native_available() -> bool:
 
 
 def _native_line(skip: int) -> str:
-    return f"auth\t[success={skip} default=ignore]\t{MODULE}\t# ward\n"
+    # helper= pins the resolved ward-auth path into the line: the module's own default is
+    # /usr/local/bin/ward-auth, but a packaged install (deb/rpm) lives under /usr, so without
+    # this the module would look for a helper that isn't there and silently fall through to the
+    # password at the greeter (issue #30). ENGINE follows the install prefix (paths.py).
+    return f"auth\t[success={skip} default=ignore]\t{MODULE} helper={ENGINE}\t# ward\n"
 
 
 def status() -> dict:
