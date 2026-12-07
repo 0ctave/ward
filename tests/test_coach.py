@@ -1,12 +1,15 @@
 """The enrol coach renderer (ward/coach.py) is pure Cairo — no camera, no GTK — so the whole pose
 vocabulary can be rendered and checked here. Guards the geometry math (pivot, parallax, cues) and
 theme adaptation against regressions; the GTK wrapper (appui.CoachView) is a thin shell around it."""
-import math
 import unittest
 
-import cairo
-
-from ward import coach
+try:                                  # pycairo is absent on the distro-python CI runner; skip there
+    import cairo
+    from ward import coach
+    _CAIRO_ERR = None
+except Exception as e:                # pragma: no cover - import-time only
+    cairo = coach = None
+    _CAIRO_ERR = e
 
 
 def _render(**kw):
@@ -24,6 +27,7 @@ def _ink(surf) -> int:
     return sum(1 for i in range(3, len(buf), 4) if buf[i])
 
 
+@unittest.skipUnless(cairo is not None, f"cairo unavailable: {_CAIRO_ERR}")
 class Coach(unittest.TestCase):
     CUES = ["centre", "up", "down", "left", "right", "upleft", "upright",
             "downleft", "downright", "closer", "away", "light"]
