@@ -60,7 +60,7 @@ def service_name(service: str) -> str:
     """Friendly name of the PAM service, for the notification body."""
     s = (service or "").lower()
     for key, name in (("sudo", "sudo"), ("gdm", "the lock screen"), ("kde", "the lock screen"), ("sddm", "the login screen"),
-                      ("polkit", "an admin prompt"), ("login", "login"), ("su", "su")):
+                      ("cosmic", "the login screen"), ("polkit", "an admin prompt"), ("login", "login"), ("su", "su")):
         if key in s:
             return name
     return s or "a prompt"
@@ -264,7 +264,7 @@ def replacing_shell(cmd: list[str], runtime_dir: str) -> list[str]:
 
 
 TERMINAL_SERVICES = ("sudo", "sudo-i", "su", "su-l", "doas")
-LOGIN_SERVICES = ("gdm-password", "gdm-autologin", "sddm", "lightdm", "greetd", "login", "ly")
+LOGIN_SERVICES = ("gdm-password", "gdm-autologin", "sddm", "lightdm", "greetd", "cosmic-greeter", "login", "ly")
 
 
 def is_session_login(user: str, env: dict | None = None) -> bool:

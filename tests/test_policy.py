@@ -48,6 +48,13 @@ class Presets(unittest.TestCase):
         self.assertEqual(policy.level_for(cfg, "gdm-password"), "balanced")
         self.assertEqual(policy.level_for(_cfg(policy="bogus")), "balanced")
 
+    def test_cosmic_greeter_is_a_login_service(self):
+        # Pop!_OS / COSMIC greeter must map to the login policy (issue #30), like the other greeters
+        self.assertEqual(policy.SERVICE_KEYS["cosmic-greeter"], "policy_login")
+        cfg = _cfg(policy="balanced", policy_login="strict")
+        self.assertEqual(policy.level_for(cfg, "cosmic-greeter"), "strict")
+        self.assertEqual(policy.level_for(cfg, "COSMIC-GREETER"), "strict")   # case-folded like the rest
+
     def test_apply_preset(self):
         cfg = _cfg()
         self.assertEqual(policy.apply_preset(cfg, "strict"), {"security.policy": ("balanced", "strict")})
