@@ -244,6 +244,30 @@ class LowConfidenceTests(unittest.TestCase):
                 self.assertEqual(Engine._spoof_backed(votes, low), expected)
 
 
+class SaturationCarveoutTests(unittest.TestCase):
+    """Opt-in carve-out (Engine._saturated_strong_match): accept a match WELL inside the gate when IR
+    saturation forced the shadow voter to abstain. GATE=0.33, SAT_STRONG_MARGIN 0.05 → strong = dist<=0.28."""
+
+    def test_table(self):
+        from ward.engine.auth import Engine
+        G = 0.33
+        sat = ABSTAIN(shadow.NAME, "face saturated (55% clipped) — shadow signal unreliable")
+        cases = [
+            # (name, votes, deciding, expected)
+            ("deep match + saturation abstain accepts",     [sat, ABSTAIN("motion")], 0.26, True),
+            ("near-gate match does NOT qualify",            [sat, ABSTAIN("motion")], 0.30, False),
+            ("exactly at the strong edge accepts",          [sat, ABSTAIN("motion")], 0.28, True),
+            ("a FAIL always blocks it",                     [sat, FAIL("cnn")],       0.26, False),
+            ("a PASS means it wasn't needed",               [sat, PASS("cross")],     0.26, False),
+            ("shadow abstained for another reason",         [ABSTAIN(shadow.NAME, "toggle unavailable")], 0.26, False),
+            ("no shadow vote at all",                       [ABSTAIN("motion"), ABSTAIN("cross")], 0.26, False),
+            ("no distance yet",                             [sat], None, False),
+        ]
+        for name, votes, deciding, expected in cases:
+            with self.subTest(name):
+                self.assertEqual(Engine._saturated_strong_match(votes, deciding, G), expected)
+
+
 class PamTests(unittest.TestCase):
     SAMPLE = ("# comment\nauth\t[success=3 default=ignore]\tpam_howdy.so\n"
               "auth\t[success=2 default=ignore]\tpam_unix.so nullok try_first_pass\n"

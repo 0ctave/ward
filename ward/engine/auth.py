@@ -93,6 +93,11 @@ def log(outcome: Outcome) -> None:
 # that a STRONG liveness voter (shadow/cnn), not motion alone, should back the accept. Derived from
 # the attempt log, where motion-only carried 14% of accepts, many at ir > gate-0.03 (P4).
 STRONG_MARGIN = 0.03
+# A match this far INSIDE the deciding gate is "strong" — deep enough that the opt-in saturation
+# carve-out (liveness.accept_strong_when_saturated) will accept it even when IR saturation forced the
+# shadow voter to abstain. Must exceed STRONG_MARGIN so a near-gate match never qualifies. From the
+# attempt log, genuine post-reenroll IR distances median 0.27, p95 0.33 against a 0.33 gate.
+SAT_STRONG_MARGIN = 0.05
 
 # behaviour.record_dir saves each attempt's frame sets for offline replay/analysis, self-capped here.
 RECORD_CAP = 10
@@ -642,6 +647,22 @@ class Engine:
         return passed or not present
 
     @staticmethod
+    def _saturated_strong_match(votes, deciding, deciding_gate) -> bool:
+        """Opt-in carve-out (liveness.accept_strong_when_saturated): on a fixed-emitter / no-exposure
+        module the IR face saturates at close range and the shadow voter ABSTAINS (a clipped face has
+        no headroom to read self-shadowing), zeroing the liveness vote and rejecting a genuine user.
+        Returns True only when ALL hold: the match is WELL inside the gate (<= gate - SAT_STRONG_MARGIN,
+        beyond the near-gate band), NO voter FAILed, NO voter PASSed, and the shadow voter's abstention
+        was specifically due to saturation. Never bypasses a FAIL, a PASS-less non-saturation hold, or a
+        near-gate match. Security trade-off: weaker anti-spoof on still, saturated IR frames."""
+        if deciding is None or deciding > deciding_gate - SAT_STRONG_MARGIN:
+            return False
+        if any(v.result in (Result.FAIL, Result.PASS) for v in votes):
+            return False
+        return any(v.voter == shadow.NAME and v.result == Result.ABSTAIN
+                   and "saturat" in v.reason.lower() for v in votes)
+
+    @staticmethod
     def _accept_votes(votes, required_votes, need_strong, require_when_available) -> bool:
         """The liveness vote decision (§7), the security-critical core of _decide: given the voters'
         votes, does liveness allow the accept? A FAIL always rejects; strict needs a STRONG_VOTERS PASS;
@@ -696,6 +717,13 @@ class Engine:
         low = self._low_confidence(primary, devices, dists.get(primary), deciding_gate, getattr(self, "_privileged", False))
         if ok and not self._spoof_backed(votes, low):
             ok = False
+        # Opt-in saturation carve-out (liveness.accept_strong_when_saturated, default off): recover a
+        # deeply-recognised genuine unlock that IR saturation would otherwise reject (see below).
+        if not ok and live.get("accept_strong_when_saturated") \
+                and self._saturated_strong_match(votes, dists.get(primary), deciding_gate):
+            ok = True
+            self.say(f"saturation carve-out: {primary}={dists.get(primary):.2f} ≪ gate {deciding_gate:.2f} "
+                     "and shadow abstained on a blown face — accepting (opt-in)")
         self.say("recognised " + " ".join(f"{k}={v:.2f}" for k, v in dists.items() if v is not None)
                  + " votes=" + ",".join(f"{v}({v.reason})" for v in votes) + f" → {'ACCEPT' if ok else 'hold'}")
         return ok, votes, dists
