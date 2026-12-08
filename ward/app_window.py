@@ -17,7 +17,7 @@ import gi
 gi.require_version("Gtk", "4.0"); gi.require_version("Adw", "1")
 from gi.repository import Adw, GLib, Gtk  # noqa: E402
 
-from . import appdata, appui, attempts as att, health  # noqa: E402,F401
+from . import __version__, appdata, appui, attempts as att, health  # noqa: E402,F401
 from .app import (  # noqa: E402,F401
     CAMERA_CMDS, CONDITIONS, ENROL, PROFILE_TEXT, child_env, describe_stats, setup_steps, ward_cmd, priv_cmd, strip_ansi,
 )
@@ -194,7 +194,7 @@ class App(Adw.Application):
         self.console = Console()
         self.runner = Runner(self.console, on_start=lambda: self.console_btn.set_active(True))
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        header = Adw.HeaderBar(); header.set_title_widget(Adw.WindowTitle(title="Ward", subtitle="face unlock"))
+        header = Adw.HeaderBar(); header.set_title_widget(Adw.WindowTitle(title="Ward", subtitle=f"face unlock · v{__version__}"))
         refresh = Gtk.Button(icon_name="view-refresh-symbolic"); refresh.set_tooltip_text("Refresh"); refresh.connect("clicked", lambda *_: self.refresh(people=self.people is not None))
         header.pack_end(refresh)
         self.console_btn = Gtk.ToggleButton(icon_name="utilities-terminal-symbolic"); self.console_btn.set_tooltip_text("Show the command output")
