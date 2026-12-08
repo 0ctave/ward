@@ -25,6 +25,11 @@ import numpy as np
 TARGET = {"ir": (70.0, 150.0), "rgb": (80.0, 170.0)}
 FACE_DARK = {"ir": 28.0, "rgb": 35.0}       # below → the frame is "dark" even if the room isn't
 FACE_BLOWN = 235.0
+SAT_LEVEL = 250.0                           # a face pixel at/above this is clipped — no headroom
+CLIP_MAX = 0.15                             # this fraction of the face clipped → "blown" even when
+                                            # the mean sits in band: the bright regions carry no
+                                            # recognition detail and the shadow voter can't judge a
+                                            # clipped face (see liveness/shadow.SAT_FRAC, same 0.15)
 NORMALISE_BELOW = 60.0                      # frame/face mean below → CLAHE + gamma
 NORMALISE_ABOVE = 190.0
 
@@ -34,12 +39,15 @@ class FaceLight:
     mean: float
     p5: float
     p95: float
+    clip: float = 0.0                       # fraction of the face at/above SAT_LEVEL (clipped)
 
     def state(self, spectrum: str) -> str:
         lo, hi = TARGET[spectrum]
         if self.mean < FACE_DARK[spectrum]:
             return "dark"
-        if self.p95 >= FACE_BLOWN and self.mean > hi:
+        # clipped regions = saturation even if the *mean* is mid-band (the common close-to-emitter
+        # case): report "blown" so the engine guides the user back and the log is honest.
+        if self.clip >= CLIP_MAX or (self.p95 >= FACE_BLOWN and self.mean > hi):
             return "blown"
         if self.mean < lo:
             return "dim"
@@ -57,7 +65,8 @@ def meter(gray: np.ndarray, box) -> FaceLight:
     roi = gray[y0:y1, x0:x1]
     if roi.size == 0:
         roi = gray
-    return FaceLight(float(roi.mean()), float(np.percentile(roi, 5)), float(np.percentile(roi, 95)))
+    clip = float(np.count_nonzero(roi >= SAT_LEVEL)) / roi.size if roi.size else 0.0
+    return FaceLight(float(roi.mean()), float(np.percentile(roi, 5)), float(np.percentile(roi, 95)), clip)
 
 
 _clahe = None
@@ -123,15 +132,21 @@ class Exposure:
             return False
         lo, hi = TARGET[self.spectrum]
         target = (lo + hi) / 2
-        if lo <= light.mean <= hi:
+        clipping = light.clip >= CLIP_MAX
+        # in band AND not clipping → nothing to do. A clipping face with an in-band mean still needs
+        # the exposure pulled DOWN (the bright regions have no headroom), so don't short-circuit it.
+        if lo <= light.mean <= hi and not clipping:
             return False
         if not self.engaged:                        # auto-exposure could not get the face in band: take over
             self.cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, 1)
             cur = self.cap.get(cv2.CAP_PROP_EXPOSURE)
             self.exposure = cur if cur > 0 else self.exposure
             self.engaged = True
-        ratio = target / max(light.mean, 1.0)
-        ratio = min(1.6, max(0.6, ratio))            # bounded steps: no oscillation on fast changes
+        if clipping and light.mean >= lo:            # cap exposure: step down until the face stops clipping
+            ratio = 0.7 if light.clip >= 0.30 else 0.82
+        else:
+            ratio = target / max(light.mean, 1.0)
+            ratio = min(1.6, max(0.6, ratio))        # bounded steps: no oscillation on fast changes
         new = min(self.max_exp, max(self.min_exp, self.exposure * ratio))
         if abs(new - self.exposure) < 0.5:
             return False
