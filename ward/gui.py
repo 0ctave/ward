@@ -1061,7 +1061,7 @@ DONE_AUTOCLOSE_S = 12.0
 KEY_GLASSES = "glasses"                # the done card's "I wear glasses" button
 CONDITION_INTRO = {"glasses": "Put your glasses on, then press Start", "headset": "Put your headset on, then press Start"}
 MAIN_INTRO = ("Ward will learn your face.\n"
-              "Follow the arrow to turn your head to a few positions and hold each for a moment "
+              "Copy the coach — match each pose it shows and hold for a moment "
               "— about 15 seconds.\nYour password always works; this just adds your face.")
 
 
