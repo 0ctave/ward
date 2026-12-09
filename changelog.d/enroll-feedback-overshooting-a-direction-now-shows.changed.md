@@ -1,0 +1,1 @@
+- Enroll feedback: overshooting a direction now shows an amber 'ease back' arrow pointing back (you no longer swing way past the target), reaching one flashes the ring green decisively, and the extreme 'look down' target is softened to -20°

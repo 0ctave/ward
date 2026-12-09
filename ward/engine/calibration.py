@@ -69,7 +69,7 @@ PASS_TIMEOUT_S = 15.0                # then move on with what was measured
 SETUP_POSES = [
     ("C/level", "centre", "Look here",      (0.0,   0.0)),
     ("C/up",    "up",     "Look up",        (0.0,  18.0)),    # was +15 — deeper so an off-angle look-up matches
-    ("C/down",  "down",   "Look down",      (0.0, -24.0)),    # was -18 — people look down at a laptop; go further
+    ("C/down",  "down",   "Look down",      (0.0, -20.0)),    # -18→-24→-20: now that targets are neutral-relative (gui.guided_setup measures the user's resting pitch and re-centres), -24 of real down-look was a stretch on a low camera; -20 is reachable and still deep
     ("L1/level","left",   "Turn left",      (-28.0, 0.0)),    # was -20 — a real turn, still below the dlib ~30-35° knee
     ("R1/level","right",  "Turn right",     (28.0,  0.0)),    # was +20
     ("C/close", "closer", "Lean in — fill the circle",   (0.0, 0.0)),
@@ -91,7 +91,7 @@ RING_POSES = [
     ("R/nw",     "upleft",    "Up and to the left",    (-19.8, 12.7)),
     ("R/w",      "left",      "Turn left",             (-28.0, 0.0)),
     ("R/sw",     "downleft",  "Down and to the left",  (-19.8, -17.0)),
-    ("R/s",      "down",      "Look down",             (0.0,  -24.0)),
+    ("R/s",      "down",      "Look down",             (0.0,  -20.0)),
     ("R/se",     "downright", "Down and to the right", (19.8,  -17.0)),
 ] + SETUP_POSES[-3:]       # the shared lean-in / lean-back / change-light tail
 

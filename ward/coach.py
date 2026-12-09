@@ -156,6 +156,13 @@ def draw(cr, W: int, H: int, *, yaw: float = 0.0, pitch: float = 0.0, cue: str =
             ang = _seg_angle(segs[active])
             cr.set_source_rgba(*GREEN, 0.95); cr.set_line_width(max(3.5, hw * 0.06))
             cr.arc(cx, cy, Rring, ang - 0.30, ang - 0.30 + 0.60 * min(1.0, progress)); cr.stroke()
+        if ok:
+            # a decisive "arrived" confirm: the whole ring flashes green with a soft glow (multi-channel
+            # with the segment turning green + the "Got it" pill + chime), so the user KNOWS to stop.
+            cr.set_source_rgba(*GREEN, 0.98); cr.set_line_width(max(3.5, hw * 0.07))
+            cr.arc(cx, cy, Rring, 0, 2 * math.pi); cr.stroke()
+            cr.set_source_rgba(*GREEN, 0.14 + 0.18 * pulse); cr.set_line_width(max(6.0, hw * 0.13))
+            cr.arc(cx, cy, Rring, 0, 2 * math.pi); cr.stroke()
     else:
         # classic demonstrated-pose hold ring (track + fill), grows/shrinks with lean to frame the head
         cr.set_source_rgba(*edge, 0.14); cr.set_line_width(max(3.0, hw * 0.06))
@@ -200,20 +207,28 @@ def draw(cr, W: int, H: int, *, yaw: float = 0.0, pitch: float = 0.0, cue: str =
         cr.set_line_width(max(2.0, hw * 0.05)); cr.fill_preserve(); cr.stroke()
 
     if not ok and ring is not None:
-        # one arrow from the head toward the next uncovered segment — "look this way"
+        # an arrow guiding the head to the next uncovered segment: OUTWARD ("look this way") while the
+        # head is short of it, and reversed INWARD in amber ("ease back") when the head has overshot —
+        # the missing come-back signal that let the user swing way past the target.
         active = ring.get("active"); segs = ring.get("segs") or []
         if active is not None and 0 <= active < len(segs):
-            ang = _seg_angle(segs[active])
+            seg = segs[active]; ang = _seg_angle(seg)
+            seg_r = math.hypot(seg[0], seg[1])
+            proj = (yaw * seg[0] + pitch * seg[1]) / seg_r if seg_r > 1 else 0.0
+            overshoot = seg_r > 1 and proj > seg_r + 8.0
             r0 = Rring - hw * 0.5
             reach = max(10.0, hw * 0.34) * throb
-            bx, by = cx + math.cos(ang) * r0, cy + math.sin(ang) * r0
-            tx, ty = cx + math.cos(ang) * (r0 + reach), cy + math.sin(ang) * (r0 + reach)
-            cr.set_source_rgba(*accent, 0.95); cr.set_line_width(max(3.0, hw * 0.08))
+            inner = (cx + math.cos(ang) * r0, cy + math.sin(ang) * r0)
+            outer = (cx + math.cos(ang) * (r0 + reach), cy + math.sin(ang) * (r0 + reach))
+            (bx, by), (tx, ty) = (outer, inner) if overshoot else (inner, outer)
+            col = (0.96, 0.66, 0.22) if overshoot else accent          # amber come-back vs accent go
+            hdir = math.atan2(ty - by, tx - bx)
+            cr.set_source_rgba(*col, 0.96); cr.set_line_width(max(3.0, hw * 0.08))
             cr.set_line_cap(cairo.LINE_CAP_ROUND); cr.set_line_join(cairo.LINE_JOIN_ROUND)
             cr.move_to(bx, by); cr.line_to(tx, ty); cr.stroke()
             hd = hw * 0.22
             for side in (-1, 1):
-                cr.move_to(tx, ty); cr.line_to(tx - math.cos(ang + side * 0.5) * hd, ty - math.sin(ang + side * 0.5) * hd)
+                cr.move_to(tx, ty); cr.line_to(tx - math.cos(hdir + side * 0.5) * hd, ty - math.sin(hdir + side * 0.5) * hd)
             cr.stroke()
     elif not ok:
         for d in arrow_flags(yaw, pitch, cue):

@@ -740,7 +740,19 @@ def guided_setup(st: Store, cap: Capture, models: Models, cams: dict, rec: dict,
     st_data = {"phase": "intro", "cancel": False, "done": None, "i": 0, "hits": 0, "started": None,
                "last_sample_t": 0.0, "lmfilter": posemod.LandmarkFilter(), "filter": posemod.PoseFilter(),
                "prev_box": None, "fps_t": time.monotonic(), "fps_n": 0, "fps": 0.0, "emit_t": 0.0,
-               "counted_t": 0.0, "ready_since": None, "intro_t0": None}
+               "counted_t": 0.0, "ready_since": None, "intro_t0": None,
+               "neutral": None, "neutral_samples": []}
+    # On a FRESH enrol (no stored neutral or personal 3-D model) the raw pose carries a per-user/camera
+    # bias — a low laptop camera reads a level head as "looking up" by ~15-20°, which makes the coach
+    # mismatch the head and the down poses unreachable. Measure the user's resting pose during the intro
+    # and re-centre every pose/target on it, exactly as the classic free-move path does.
+    measure_neutral = neutral is None and shape3d is None
+
+    def _finalize_neutral():
+        if st_data["neutral"] is None and st_data["neutral_samples"]:
+            ys = sorted(a for a, _ in st_data["neutral_samples"]); ps = sorted(b for _, b in st_data["neutral_samples"])
+            st_data["neutral"] = (ys[len(ys) // 2], ps[len(ps) // 2])
+            st.calib["pose_offset"] = [round(st_data["neutral"][0], 1), round(st_data["neutral"][1], 1)]
     NEEDN = need or cal.NEED_FRAMES
     NEED_S = min(cal.RING_NEED_SAMPLES if ring_mode else cal.NEED_SAMPLES, NEEDN)   # ring pools the gate over more poses, so each holds fewer; tests pass a small `need`
     TIMEOUT = timeout or cal.PASS_TIMEOUT_S
@@ -772,6 +784,7 @@ def guided_setup(st: Store, cap: Capture, models: Models, cams: dict, rec: dict,
                 st_data["cancel"] = True
             elif k == disp.KEY_ENTER:
                 if st_data["phase"] == "intro":
+                    _finalize_neutral()                          # re-centre the scan on the user's neutral
                     st_data["phase"] = "run"; st_data["started"] = time.monotonic(); st_data["active"] = 0.0
                 elif st_data["phase"] == "done":
                     return None
@@ -829,9 +842,18 @@ def guided_setup(st: Store, cap: Capture, models: Models, cams: dict, rec: dict,
                 if br is not None:
                     from .engine.enroll import pair_offset
                     align_pairs.append(pair_offset(box, br, fr.gray.shape, fo.gray.shape))
+            # sample the resting pose while the user looks at the camera during the countdown → neutral
+            if measure_neutral and ready and not st_data.get("main") and box.w >= MIN_ENROLL_FACE_PX:
+                sbox = st_data["lmfilter"].smooth_box(box, now)
+                lm68n = st_data["lmfilter"](models.landmarks68(gray_n, sbox), now)
+                rawn = posemod.estimate(lm68n, w, h, shape3d=shape3d, neutral=neutral)
+                if rawn is not None:
+                    fn = st_data["filter"](rawn, now)
+                    st_data["neutral_samples"].append((fn.yaw, fn.pitch))
             if ready and not st_data.get("main"):
                 st_data["ready_since"] = st_data["ready_since"] or now
                 if now - st_data["ready_since"] >= intro_wait:
+                    _finalize_neutral()                          # re-centre the scan on the user's neutral
                     st_data["phase"] = "run"; st_data["started"] = now; st_data["active"] = 0.0
             else:
                 # the glasses sweep never starts by itself: frames without glasses would be
@@ -855,6 +877,8 @@ def guided_setup(st: Store, cap: Capture, models: Models, cams: dict, rec: dict,
                 filt = st_data["filter"](raw, now)
                 if shape3d is not None:
                     filt = posemod.Pose(filt.yaw - offset[0], filt.pitch - offset[1], filt.roll)
+                elif st_data["neutral"] is not None:             # fresh enrol: re-centre on the measured neutral
+                    filt = posemod.Pose(filt.yaw - st_data["neutral"][0], filt.pitch - st_data["neutral"][1], filt.roll)
                 pose_disp = (sgn * filt.yaw, filt.pitch)
             if st_data["i"] == 0 and not st_data.get("main"):
                 widths.append(face_w)
