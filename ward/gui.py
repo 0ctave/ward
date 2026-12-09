@@ -1060,9 +1060,7 @@ def _target_display(target, sgn):
 DONE_AUTOCLOSE_S = 12.0
 KEY_GLASSES = "glasses"                # the done card's "I wear glasses" button
 CONDITION_INTRO = {"glasses": "Put your glasses on, then press Start", "headset": "Put your headset on, then press Start"}
-MAIN_INTRO = ("Ward will learn your face.\n"
-              "Copy the coach — match each pose it shows and hold for a moment "
-              "— about 15 seconds.\nYour password always works; this just adds your face.")
+MAIN_INTRO = "Copy the coach — match each pose it shows.\nAbout 15 seconds; your password always works."
 
 
 def _setup_summary(res, added, missed=(), ir: bool = False, condition: str = ""):

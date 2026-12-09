@@ -380,7 +380,7 @@ def refresh(st) -> dict:
     return out
 
 
-POSE_TOLERANCE_DEG = 10.0           # arrival band per axis: samples start counting ~2° sooner so a pose fills faster and feels less fussy; still >> estimator ±4° noise and < the 18° nearest inter-pose gap
+POSE_TOLERANCE_DEG = 12.0           # arrival band per axis: widened 10→12 so a pose fills without the user having to hit the exact angle (it felt fussy — you couldn't tell if you were short of or past the target); still >> estimator ±4° noise and < the 18° nearest inter-pose gap
 POSE_TOLERANCE_COARSE_DEG = 14.0    # the YuNet 5-point pose (no dlib) is noisier than dlib's 68-point, so at 10° a still head keeps ticking out of band and a hold drags; 14° fits that jitter and still sits below the 18° inter-pose gap
 DIRECTIONAL_CUES = ("centre", "up", "down", "left", "right", "upleft", "upright", "downleft", "downright")
 

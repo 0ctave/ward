@@ -123,6 +123,7 @@ class Preview(Gtk.Overlay):
         self.cue_pose = None       # (yaw, pitch) display space, live head angle
         self.cue_target = None     # (yaw, pitch) display space, where to bring the head
         self.cue_ring = None       # segmented-coverage-ring state (style="ring"), else None
+        self.plain = False         # a self-view chip (coach carries guidance): draw no box/cue overlay
         self._anim = None
 
     def set_cue(self, cue, ok: bool, progress: float, pose=None, target=None, ring=None) -> None:
@@ -163,6 +164,8 @@ class Preview(Gtk.Overlay):
             self.area.queue_draw()
 
     def _draw(self, area, cr, W, H):
+        if self.plain:
+            return                            # a clean self-view chip: the coach carries all guidance
         if self.cue is not None:
             self._draw_cue(cr, W, H)          # the ring frames the face; no separate box (cleaner)
         else:
@@ -338,7 +341,8 @@ class CoachView(Gtk.DrawingArea):
         self.set_draw_func(self._draw)
         self.accent = (0.21, 0.52, 0.89)
         self.dark = True
-        self.yaw = self.pitch = 0.0
+        self.yaw = self.pitch = 0.0                   # the DISPLAYED angle (eased toward the target)
+        self._tyaw = self._tpitch = 0.0              # the target angle the next pose asks for
         self.cue = "centre"
         self.progress = 0.0
         self.ok = False
@@ -346,14 +350,26 @@ class CoachView(Gtk.DrawingArea):
         self._anim = None
 
     def set_pose(self, yaw, pitch, cue="centre", progress: float = 0.0, ok: bool = False) -> None:
-        self.yaw = yaw or 0.0
-        self.pitch = pitch or 0.0
+        # the head EASES to a new pose instead of snapping (the _tick lerps self.yaw/pitch toward the
+        # target each frame); cue/progress/ok are immediate so the ring and arrows stay responsive.
+        self._tyaw = yaw or 0.0
+        self._tpitch = pitch or 0.0
         self.cue = cue or "centre"
         self.progress = progress or 0.0
         self.ok = bool(ok)
-        if self._anim is None:                       # a throb/pulse ticker, like Preview's
-            self._anim = GLib.timeout_add(40, lambda: (self.queue_draw(), True)[1])
+        if self._anim is None:
+            self._anim = GLib.timeout_add(1000 // 60, self._tick)
         self.queue_draw()
+
+    def _tick(self) -> bool:
+        # ease the displayed angle toward the target (~halfway every ~90 ms → a smooth ~300 ms turn),
+        # snapping the last fraction of a degree so it settles cleanly.
+        for a, t in (("yaw", "_tyaw"), ("pitch", "_tpitch")):
+            cur, tgt = getattr(self, a), getattr(self, t)
+            d = tgt - cur
+            setattr(self, a, tgt if abs(d) < 0.1 else cur + d * 0.22)
+        self.queue_draw()
+        return True
 
     def stop(self) -> None:
         if self._anim is not None:
@@ -517,6 +533,22 @@ def _pill(text: str = "", cls: str = "") -> Gtk.Label:
 
 
 ARROW_ANGLE = {"left": math.pi, "right": 0.0, "up": -math.pi / 2, "down": math.pi / 2}
+
+
+def _pose_err(cue, pose, target) -> float:
+    """How far the live head is from the target along the cue's axis, in arrival-band units
+    (0 = on target, 1 = at the band edge). inf when there is no live pose, so callers treat
+    'unknown' as 'far'."""
+    if pose is None or target is None:
+        return float("inf")
+    from .engine.calibration import pose_tolerance
+    ty, tp = pose_tolerance(target)
+    ex, ey = abs(target[0] - pose[0]) / ty, abs(target[1] - pose[1]) / tp
+    if cue in ("left", "right"):
+        return ex
+    if cue in ("up", "down"):
+        return ey
+    return max(ex, ey)
 
 
 def cue_direction(cue, pose=None, target=None, prev=None):
@@ -1231,6 +1263,7 @@ class CalibrateWindow(_Shell):
         self.coach = CoachView(pw, ph)
         self.coach.set_hexpand(True)
         self.preview = Preview(max(120, int(pw * 0.28)), max(72, int(ph * 0.28)))
+        self.preview.plain = True            # a clean self-view chip; the coach carries all guidance
         self.preview.set_halign(Gtk.Align.END); self.preview.set_valign(Gtk.Align.START)
         self.preview.set_margin_top(12); self.preview.set_margin_end(12)
         self.overlay = Gtk.Overlay(); self.overlay.set_child(self.coach)
@@ -1379,15 +1412,20 @@ class CalibrateWindow(_Shell):
             tgt = s.get("target") or (0.0, 0.0)
             self.coach.set_pose(tgt[0], tgt[1], cue, s.get("progress", 0.0), bool(ok))
             self.preview.set_cue(None, False, 0.0)
-            # the word follows the arrow (rule 5: direction is decided only in cue_direction, no new sign):
-            # "Ease back a little" on an overshoot, "Hold still" once on-target and filling, else the cue.
+            # the word tells the user whether they are short of, past, or on the target (so they never
+            # have to guess "too far or not far enough?"): the cue word while far, "Almost — a little
+            # more" when close but short, "Ease back a little" on an overshoot, "Hold still…" on target.
+            # (rule 5: direction is decided only in cue_direction, no new sign is introduced here.)
             direction = cue_direction(cue, s.get("pose"), s.get("target"))
             opp = {"left": "right", "right": "left", "up": "down", "down": "up"}
             overshoot = direction is not None and direction == opp.get(cue)
+            near = _pose_err(cue, s.get("pose"), s.get("target")) <= 1.8   # within ~1.8 bands of target
             if overshoot:
                 self.word.set_label("Ease back a little")
             elif ok and 0.0 < s.get("progress", 0.0) < 1.0:
                 self.word.set_label("Hold still…")
+            elif near and cue in ARROW_ANGLE:
+                self.word.set_label("Almost — a little more")
             else:
                 self.word.set_label(s.get("text") or self.CUE_WORD.get(cue, ""))
             # the arrow + ring convey the guidance; the pill appears only for a problem, else hides
