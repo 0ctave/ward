@@ -87,7 +87,7 @@ def _coverage_ring(cr, cx, cy, R, ring, accent, pulse) -> None:
 
 def draw(cr, W: int, H: int, *, yaw: float = 0.0, pitch: float = 0.0, cue: str = "centre",
          progress: float = 0.0, ok: bool = False, accent=(0.21, 0.52, 0.89),
-         dark: bool = True, t: float = 0.0, ring=None) -> None:
+         dark: bool = True, t: float = 0.0, ring=None, lean_scale: float | None = None) -> None:
     """Render one coach frame into `cr` (sized W×H). All geometry is placed in device space via the
     two mappers below, so line widths stay crisp regardless of the pose scaling.
 
@@ -99,7 +99,13 @@ def draw(cr, W: int, H: int, *, yaw: float = 0.0, pitch: float = 0.0, cue: str =
     pulse = 0.5 + 0.5 * math.sin(t * 3.0)
     throb = 1.0 + 0.12 * (0.5 + 0.5 * math.sin(t * 3.9))
 
-    lean = 1.1 if cue == "closer" else (0.9 if cue == "away" else 1.0)   # gentle head resize; the ring stays put
+    # Lean (closer/away) = DEPTH: the head mirrors the user's real distance. lean_scale is the live
+    # face-width ratio (1.0 = baseline), so leaning in grows the shield and leaning back shrinks it — the
+    # user nears a dashed target size. Falls back to a gentle fixed resize when no live scale is given.
+    if cue in ("closer", "away") and lean_scale is not None:
+        lean = max(0.7, min(1.45, lean_scale))
+    else:
+        lean = 1.1 if cue == "closer" else (0.9 if cue == "away" else 1.0)
     hw = min(W, H) * 0.19                      # head half-width in device px
     k = hw / 56.0 * lean                       # mock-units → device scale
     cx, cy = W * 0.5, H * 0.52                  # a touch low: leaves the top band for the word label
@@ -242,8 +248,14 @@ def draw(cr, W: int, H: int, *, yaw: float = 0.0, pitch: float = 0.0, cue: str =
             for side in (-1, 1):
                 cr.move_to(tx, ty); cr.line_to(tx - math.cos(hdir + side * 0.5) * hd, ty - math.sin(hdir + side * 0.5) * hd)
             cr.stroke()
-        elif cue in ("closer", "away"):        # lean tail (no segment): converging/diverging chevrons
+        elif cue in ("closer", "away"):        # lean tail (no segment): depth target + chevrons
             inward = cue == "closer"
+            # a dashed shield at the size to reach: the live head (sized to the real face) grows INTO it
+            # (lean in) or shrinks TO it (lean back) — depth you can see, not just a word.
+            goal = 1.3 if inward else 0.74
+            kk = hw / 56.0 * goal
+            cr.save(); cr.set_dash([9, 8]); cr.set_source_rgba(*accent, 0.6); cr.set_line_width(max(2.0, hw * 0.035))
+            _shield(cr, lambda mx, my: (cx + kk * mx, cy + kk * my)); cr.stroke(); cr.restore()
             cr.set_line_cap(cairo.LINE_CAP_ROUND); cr.set_line_join(cairo.LINE_JOIN_ROUND)
             for sign in (-1, 1):
                 bx = sign * (72 if inward else 100)

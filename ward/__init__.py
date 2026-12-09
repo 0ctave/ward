@@ -1,5 +1,5 @@
 """ward — make face unlock on Linux actually work."""
-__version__ = "0.9.4"
+__version__ = "0.9.6"
 
 
 def main(argv=None):

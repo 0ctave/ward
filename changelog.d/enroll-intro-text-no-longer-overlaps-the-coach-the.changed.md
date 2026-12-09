@@ -1,0 +1,1 @@
+- Enroll intro text no longer overlaps the coach (the shield drops down during the intro to give the text its own band). Lean passes now show DEPTH: the shield mirrors your real distance (grows as you lean in / shrinks as you lean back) and you fill a dashed target-size outline, instead of a fixed gentle resize

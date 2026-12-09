@@ -347,20 +347,27 @@ class CoachView(Gtk.DrawingArea):
         self.progress = 0.0
         self.ok = False
         self.ring = None             # merged scan: {segs, done, active}; else a demonstrated pose
+        self.lean_scale = None       # live face-width ratio for the depth (lean) passes
         self._t0 = time.monotonic()
         self._anim = None
 
-    def set_pose(self, yaw, pitch, cue="centre", progress: float = 0.0, ok: bool = False, ring=None) -> None:
+    def set_pose(self, yaw, pitch, cue="centre", progress: float = 0.0, ok: bool = False, ring=None,
+                 lean_scale=None) -> None:
         # the head EASES to a new angle instead of snapping (the _tick lerps self.yaw/pitch toward the
         # target each frame). In the merged scan `yaw`/`pitch` are the LIVE head estimate and the easing
         # smooths the ±4° estimator jitter — so the shield follows the user without the visual stutter.
-        # cue/progress/ok/ring are immediate so the coverage ring and arrow stay responsive.
+        # cue/progress/ok/ring are immediate so the coverage ring and arrow stay responsive. lean_scale is
+        # the live face-width ratio for the depth (lean) passes — smoothed so the head doesn't flicker.
         self._tyaw = yaw or 0.0
         self._tpitch = pitch or 0.0
         self.cue = cue or "centre"
         self.progress = progress or 0.0
         self.ok = bool(ok)
         self.ring = ring
+        if lean_scale is None:
+            self.lean_scale = None
+        else:
+            self.lean_scale = lean_scale if self.lean_scale is None else self.lean_scale + (lean_scale - self.lean_scale) * 0.3
         if self._anim is None:
             self._anim = GLib.timeout_add(1000 // 60, self._tick)
         self.queue_draw()
@@ -388,7 +395,7 @@ class CoachView(Gtk.DrawingArea):
     def _draw(self, area, cr, W, H):
         coachmod.draw(cr, W, H, yaw=self.yaw, pitch=self.pitch, cue=self.cue,
                       progress=self.progress, ok=self.ok, accent=self.accent,
-                      dark=self.dark, t=time.monotonic() - self._t0, ring=self.ring)
+                      dark=self.dark, t=time.monotonic() - self._t0, ring=self.ring, lean_scale=self.lean_scale)
 
 
 class CoverageView(Gtk.DrawingArea):
@@ -1313,7 +1320,7 @@ class CalibrateWindow(_Shell):
         self._accent_probe = Gtk.Label(); self._accent_probe.add_css_class("accent"); self._accent_probe.set_visible(False)
         outer.append(self._accent_probe)
         self.body = outer                   # the manager app re-parents this into its own window
-        self._phase = None; self._pass_done_t = 0.0; self.sound = True
+        self._phase = None; self._pass_done_t = 0.0; self.sound = True; self._w_samples = []
         self._gsound = None
         self.win.connect("realize", self._themed)
 
@@ -1357,6 +1364,9 @@ class CalibrateWindow(_Shell):
         self._phase = phase
         self.summary.set_visible(phase == "done")
         self.bar.set_visible(False)              # the coach's hold-ring carries progress; no duplicate bar
+        # the multi-line intro text sits at the top, so push the coach down during the intro to give the
+        # text its own band (it was overlapping the shield/ring); the scan words are short and don't need it
+        self.coach.set_margin_top(118 if phase == "intro" else 0)
         self.dots.set_visible(phase != "done")
         self.count.set_visible(phase == "measuring")   # "Step N of M" only during the sweep
         self.btn_next.set_label({"intro": "Start", "measuring": "Skip pass", "done": "Finish"}.get(phase, "Start"))
@@ -1420,11 +1430,18 @@ class CalibrateWindow(_Shell):
             # (CoachView eases it, smoothing jitter) and the coverage ring shows what's left, with an
             # arrow to the next direction. Classic guided/condition passes (no ring): the shield
             # DEMONSTRATES the target pose for the user to copy.
+            # depth (lean) passes: feed the coach the LIVE face-width ratio so the shield mirrors the
+            # user's distance. Baseline = median width from the ordinary directional poses.
+            box = s.get("box"); box_w = box[2] if box else None
+            if box_w and cue not in ("closer", "away", "light") and len(self._w_samples) < 80:
+                self._w_samples.append(box_w)
+            base_w = sorted(self._w_samples)[len(self._w_samples) // 2] if self._w_samples else None
+            lean_scale = (box_w / base_w) if (cue in ("closer", "away") and base_w and box_w) else None
             ring_segs = s.get("ring_segs")
             if ring_segs is not None:
                 pose = s.get("pose") or (0.0, 0.0)
                 ring = {"segs": ring_segs, "done": s.get("ring_done") or [], "active": s.get("ring_active")}
-                self.coach.set_pose(pose[0], pose[1], cue, s.get("progress", 0.0), bool(ok), ring=ring)
+                self.coach.set_pose(pose[0], pose[1], cue, s.get("progress", 0.0), bool(ok), ring=ring, lean_scale=lean_scale)
             else:
                 tgt = s.get("target") or (0.0, 0.0)
                 self.coach.set_pose(tgt[0], tgt[1], cue, s.get("progress", 0.0), bool(ok))
