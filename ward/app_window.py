@@ -380,8 +380,22 @@ class App(Adw.Application):
             cw._apply(snap)
             return False
 
+        rec = os.environ.get("WARD_UI_RECORD")           # diagnostic: tee the raw snapshot stream to disk
+        rec_f = None
+        if rec:
+            try:
+                os.makedirs(rec, exist_ok=True)
+                rec_f = open(os.path.join(rec, "stream.jsonl"), "w")
+            except OSError:
+                rec_f = None
+
         def read_out():
             for line in proc.stdout:
+                if rec_f is not None:
+                    try:
+                        rec_f.write(line if line.endswith("\n") else line + "\n"); rec_f.flush()
+                    except (OSError, ValueError):
+                        pass
                 snap = dispmod.decode_snapshot(line)
                 if not snap or snap.get("phase") == "closed":
                     continue
