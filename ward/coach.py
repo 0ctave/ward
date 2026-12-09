@@ -54,11 +54,47 @@ def arrow_flags(yaw: float, pitch: float, cue: str, dead: float = 6.0):
     return tuple(out)
 
 
+def _seg_angle(seg) -> float:
+    """Screen angle of a (yaw, pitch) coverage direction: +yaw → right, +pitch → up (−y)."""
+    yaw, pitch = seg
+    return math.atan2(-pitch, yaw)
+
+
+def _coverage_ring(cr, cx, cy, R, ring, accent, pulse) -> None:
+    """Face-ID-style segmented ring: a tick per direction, green once covered, the active one
+    pulsing in the accent, the rest faint — so the user always sees what's left to fill."""
+    segs = ring.get("segs") or []
+    done = ring.get("done") or []
+    active = ring.get("active")
+    cr.set_line_cap(cairo.LINE_CAP_ROUND)
+    # a faint base circle ties the segments together
+    cr.set_source_rgba(*accent, 0.10); cr.set_line_width(max(2.0, R * 0.012))
+    cr.arc(cx, cy, R, 0, 2 * math.pi); cr.stroke()
+    for k, seg in enumerate(segs):
+        ang = _seg_angle(seg)
+        a0, a1 = ang - 0.30, ang + 0.30
+        if k == active:
+            col, alpha, lw = accent, 0.5 + 0.5 * pulse, R * 0.055
+        elif k < len(done) and done[k]:
+            col, alpha, lw = GREEN, 0.95, R * 0.05
+        else:
+            col, alpha, lw = accent, 0.26, R * 0.042
+        cr.set_source_rgba(0, 0, 0, 0.3); cr.set_line_width(lw + 3)
+        cr.arc(cx, cy, R, a0, a1); cr.stroke()
+        cr.set_source_rgba(*col, alpha); cr.set_line_width(lw)
+        cr.arc(cx, cy, R, a0, a1); cr.stroke()
+
+
 def draw(cr, W: int, H: int, *, yaw: float = 0.0, pitch: float = 0.0, cue: str = "centre",
          progress: float = 0.0, ok: bool = False, accent=(0.21, 0.52, 0.89),
-         dark: bool = True, t: float = 0.0) -> None:
+         dark: bool = True, t: float = 0.0, ring=None) -> None:
     """Render one coach frame into `cr` (sized W×H). All geometry is placed in device space via the
-    two mappers below, so line widths stay crisp regardless of the pose scaling."""
+    two mappers below, so line widths stay crisp regardless of the pose scaling.
+
+    When `ring` is given (the merged Face-ID scan), `yaw`/`pitch` are the user's LIVE head estimate
+    (the shield mirrors their head) and the ring shows coverage: the user roams to fill it, with one
+    arrow pointing at the next uncovered direction. Without `ring`, `yaw`/`pitch` are a demonstrated
+    target and the classic hold-ring + cue arrows are drawn."""
     panel, edge, glow = palette(accent, dark)
     pulse = 0.5 + 0.5 * math.sin(t * 3.0)
     throb = 1.0 + 0.12 * (0.5 + 0.5 * math.sin(t * 3.9))
@@ -108,19 +144,30 @@ def draw(cr, W: int, H: int, *, yaw: float = 0.0, pitch: float = 0.0, cue: str =
     gr.add_color_stop_rgba(1.0, *glow, 0.0)
     cr.set_source(gr); cr.arc(cx, cy, hw * 1.9, 0, 2 * math.pi); cr.fill()
 
-    # hold ring (track + fill); grows/shrinks with lean so it always frames the head
     Rring = hw * 1.62 * lean
     cr.set_line_cap(cairo.LINE_CAP_ROUND)
-    cr.set_source_rgba(*edge, 0.14); cr.set_line_width(max(3.0, hw * 0.06))
-    cr.arc(cx, cy, Rring, 0, 2 * math.pi); cr.stroke()
-    if ok:
-        cr.set_source_rgba(*GREEN, 0.98); cr.set_line_width(max(3.5, hw * 0.07))
+    if ring is not None:
+        # merged Face-ID scan: the segmented coverage ring replaces the single hold-ring; the active
+        # segment also carries a thin progress fill as the user holds that direction.
+        _coverage_ring(cr, cx, cy, Rring, ring, accent, pulse)
+        active = ring.get("active")
+        segs = ring.get("segs") or []
+        if progress > 0 and active is not None and 0 <= active < len(segs):
+            ang = _seg_angle(segs[active])
+            cr.set_source_rgba(*GREEN, 0.95); cr.set_line_width(max(3.5, hw * 0.06))
+            cr.arc(cx, cy, Rring, ang - 0.30, ang - 0.30 + 0.60 * min(1.0, progress)); cr.stroke()
+    else:
+        # classic demonstrated-pose hold ring (track + fill), grows/shrinks with lean to frame the head
+        cr.set_source_rgba(*edge, 0.14); cr.set_line_width(max(3.0, hw * 0.06))
         cr.arc(cx, cy, Rring, 0, 2 * math.pi); cr.stroke()
-        cr.set_source_rgba(*GREEN, 0.14 + 0.16 * pulse); cr.set_line_width(max(6.0, hw * 0.13))
-        cr.arc(cx, cy, Rring, 0, 2 * math.pi); cr.stroke()
-    elif progress > 0:
-        cr.set_source_rgba(*glow, 0.95); cr.set_line_width(max(3.5, hw * 0.07))
-        cr.arc(cx, cy, Rring, -math.pi / 2, -math.pi / 2 + 2 * math.pi * min(1.0, progress)); cr.stroke()
+        if ok:
+            cr.set_source_rgba(*GREEN, 0.98); cr.set_line_width(max(3.5, hw * 0.07))
+            cr.arc(cx, cy, Rring, 0, 2 * math.pi); cr.stroke()
+            cr.set_source_rgba(*GREEN, 0.14 + 0.16 * pulse); cr.set_line_width(max(6.0, hw * 0.13))
+            cr.arc(cx, cy, Rring, 0, 2 * math.pi); cr.stroke()
+        elif progress > 0:
+            cr.set_source_rgba(*glow, 0.95); cr.set_line_width(max(3.5, hw * 0.07))
+            cr.arc(cx, cy, Rring, -math.pi / 2, -math.pi / 2 + 2 * math.pi * min(1.0, progress)); cr.stroke()
 
     # silhouette: glow underlay then the solid shield
     _shield(cr, S); cr.set_source_rgba(*glow, 0.20); cr.set_line_width(max(6.0, hw * 0.20))
@@ -152,7 +199,23 @@ def draw(cr, W: int, H: int, *, yaw: float = 0.0, pitch: float = 0.0, cue: str =
         cr.set_source_rgba(*accent, 0.92); cr.set_line_join(cairo.LINE_JOIN_ROUND)
         cr.set_line_width(max(2.0, hw * 0.05)); cr.fill_preserve(); cr.stroke()
 
-    if not ok:
+    if not ok and ring is not None:
+        # one arrow from the head toward the next uncovered segment — "look this way"
+        active = ring.get("active"); segs = ring.get("segs") or []
+        if active is not None and 0 <= active < len(segs):
+            ang = _seg_angle(segs[active])
+            r0 = Rring - hw * 0.5
+            reach = max(10.0, hw * 0.34) * throb
+            bx, by = cx + math.cos(ang) * r0, cy + math.sin(ang) * r0
+            tx, ty = cx + math.cos(ang) * (r0 + reach), cy + math.sin(ang) * (r0 + reach)
+            cr.set_source_rgba(*accent, 0.95); cr.set_line_width(max(3.0, hw * 0.08))
+            cr.set_line_cap(cairo.LINE_CAP_ROUND); cr.set_line_join(cairo.LINE_JOIN_ROUND)
+            cr.move_to(bx, by); cr.line_to(tx, ty); cr.stroke()
+            hd = hw * 0.22
+            for side in (-1, 1):
+                cr.move_to(tx, ty); cr.line_to(tx - math.cos(ang + side * 0.5) * hd, ty - math.sin(ang + side * 0.5) * hd)
+            cr.stroke()
+    elif not ok:
         for d in arrow_flags(yaw, pitch, cue):
             _tri({"up": 0, "down": 0, "left": -106, "right": 106}[d],
                  {"up": -106, "down": 106, "left": 4, "right": 4}[d], d)

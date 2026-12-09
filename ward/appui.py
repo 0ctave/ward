@@ -346,17 +346,21 @@ class CoachView(Gtk.DrawingArea):
         self.cue = "centre"
         self.progress = 0.0
         self.ok = False
+        self.ring = None             # merged scan: {segs, done, active}; else a demonstrated pose
         self._t0 = time.monotonic()
         self._anim = None
 
-    def set_pose(self, yaw, pitch, cue="centre", progress: float = 0.0, ok: bool = False) -> None:
-        # the head EASES to a new pose instead of snapping (the _tick lerps self.yaw/pitch toward the
-        # target each frame); cue/progress/ok are immediate so the ring and arrows stay responsive.
+    def set_pose(self, yaw, pitch, cue="centre", progress: float = 0.0, ok: bool = False, ring=None) -> None:
+        # the head EASES to a new angle instead of snapping (the _tick lerps self.yaw/pitch toward the
+        # target each frame). In the merged scan `yaw`/`pitch` are the LIVE head estimate and the easing
+        # smooths the ±4° estimator jitter — so the shield follows the user without the visual stutter.
+        # cue/progress/ok/ring are immediate so the coverage ring and arrow stay responsive.
         self._tyaw = yaw or 0.0
         self._tpitch = pitch or 0.0
         self.cue = cue or "centre"
         self.progress = progress or 0.0
         self.ok = bool(ok)
+        self.ring = ring
         if self._anim is None:
             self._anim = GLib.timeout_add(1000 // 60, self._tick)
         self.queue_draw()
@@ -378,7 +382,7 @@ class CoachView(Gtk.DrawingArea):
     def _draw(self, area, cr, W, H):
         coachmod.draw(cr, W, H, yaw=self.yaw, pitch=self.pitch, cue=self.cue,
                       progress=self.progress, ok=self.ok, accent=self.accent,
-                      dark=self.dark, t=time.monotonic() - self._t0)
+                      dark=self.dark, t=time.monotonic() - self._t0, ring=self.ring)
 
 
 class CoverageView(Gtk.DrawingArea):
@@ -1406,11 +1410,18 @@ class CalibrateWindow(_Shell):
                 self._pass_done_t = time.monotonic()
                 self._chime()
             cue = s.get("cue", "centre")
-            # the coach demonstrates the TARGET pose (display space) for the user to copy; the live
-            # camera chip carries no cue overlay. Works for both the guided and ring styles — the
-            # ring's active segment is just the current target.
-            tgt = s.get("target") or (0.0, 0.0)
-            self.coach.set_pose(tgt[0], tgt[1], cue, s.get("progress", 0.0), bool(ok))
+            # Merged Face-ID scan (ring_segs present): the shield MIRRORS the user's live head estimate
+            # (CoachView eases it, smoothing jitter) and the coverage ring shows what's left, with an
+            # arrow to the next direction. Classic guided/condition passes (no ring): the shield
+            # DEMONSTRATES the target pose for the user to copy.
+            ring_segs = s.get("ring_segs")
+            if ring_segs is not None:
+                pose = s.get("pose") or (0.0, 0.0)
+                ring = {"segs": ring_segs, "done": s.get("ring_done") or [], "active": s.get("ring_active")}
+                self.coach.set_pose(pose[0], pose[1], cue, s.get("progress", 0.0), bool(ok), ring=ring)
+            else:
+                tgt = s.get("target") or (0.0, 0.0)
+                self.coach.set_pose(tgt[0], tgt[1], cue, s.get("progress", 0.0), bool(ok))
             self.preview.set_cue(None, False, 0.0)
             # the word tells the user whether they are short of, past, or on the target (so they never
             # have to guess "too far or not far enough?"): the cue word while far, "Almost — a little
