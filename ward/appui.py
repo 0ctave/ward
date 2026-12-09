@@ -143,6 +143,15 @@ class Preview(Gtk.Overlay):
 
     def set_frame(self, frame: np.ndarray) -> None:
         self.frame_size = (frame.shape[1], frame.shape[0])
+        # A Gtk.Picture's natural size follows its paintable, and Gtk.Overlay allocates a non-FILL
+        # overlay child (the camera chip in CalibrateWindow) its NATURAL size — so a full-res frame
+        # would balloon the "chip" to 640x360 and cover the coach. Cap the natural size by scaling an
+        # oversized frame down to the widget's own size (frame_size stays original, so the box overlay
+        # math is unchanged). A full-size Preview (frame <= widget) is untouched.
+        fh, fw = frame.shape[:2]
+        if fw > self.w or fh > self.h:
+            import cv2
+            frame = cv2.resize(frame, (self.w, self.h), interpolation=cv2.INTER_AREA)
         self.picture.set_paintable(_texture(frame))
 
     def set_box(self, box, state: str) -> None:
