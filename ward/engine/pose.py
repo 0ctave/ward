@@ -17,6 +17,10 @@ _MODEL_3D = np.array([
     (225.0, 170.0, -135.0), (-150.0, -150.0, -125.0), (150.0, -150.0, -125.0),
 ], dtype=np.float64)
 _LM_IDX = [30, 8, 36, 45, 48, 54]
+# the same model MINUS the chin (dlib's least reliable point) — the five non-coplanar points used for the
+# generic-path PnP, which is monotonic in pitch where the chin-inclusive PnP was "chin-dominated".
+_LM_IDX_NOCHIN = [30, 36, 45, 48, 54]
+_MODEL_3D_NOCHIN = _MODEL_3D[[0, 2, 3, 4, 5]]
 
 YAW_EDGES = [-45.0, -33.0, -21.0, -9.0, 9.0, 21.0, 33.0, 45.0]   # 7 storage bins (12°, centre 18°)
 # Pitch is relative to the calibrated neutral pose and deliberately asymmetric: at a laptop you
@@ -274,7 +278,7 @@ def stub68_from5(lm5: np.ndarray) -> np.ndarray:
 
 
 def estimate(landmarks68: np.ndarray, frame_w: int, frame_h: int, shape3d: np.ndarray | None = None,
-             neutral: "Neutral | None" = None) -> Pose | None:
+             neutral: "Neutral | None" = None, pnp: bool = True) -> Pose | None:
     """Head pose. With `shape3d` (the user's personal rigid-landmark model from sfm.calibrate) all
     three angles come from a 13-point PnP against the user's own geometry; without it, yaw/roll
     come from the generic 6-point PnP and pitch from the chin-free nose-ratio proxy."""
@@ -293,7 +297,25 @@ def estimate(landmarks68: np.ndarray, frame_w: int, frame_h: int, shape3d: np.nd
         elif pitch < -90:
             pitch += 180
         return Pose(yaw, -pitch, roll)
-    # generic path: no PnP at all — every angle from chin-free landmark geometry, in ratio space
+    # generic path, no stored ratio-neutral (fresh enrol): CHIN-FREE PnP against the generic model. The
+    # chin (dlib's least reliable point) is the one that made the old 6-point PnP "chin-dominated"; dropping
+    # it and solving the other five (eyes/nose/mouth) gives MONOTONIC pitch well past +25° — fixing the 2-D
+    # nose-ratio's saturation/inversion past ~+12° that broke the "look up" pose — with the same sign
+    # convention as the personal-model path. The per-user bias is removed by the enrol's neutral offset.
+    # pnp=False on the dlib-less path: there 36/45 are YuNet eye CENTRES, not the outer corners the 3-D
+    # model assumes, so PnP would mis-solve — the nose-ratio proxy (tuned for those points) is used instead.
+    if neutral is None and pnp:
+        pts = landmarks68[_LM_IDX_NOCHIN].astype(np.float64)
+        ok, rvec, _ = cv2.solvePnP(_MODEL_3D_NOCHIN, pts, K, np.zeros(4), flags=cv2.SOLVEPNP_SQPNP)
+        if ok:
+            R, _ = cv2.Rodrigues(rvec)
+            pitch, yaw, roll = (float(a) for a in cv2.RQDecomp3x3(R)[0])
+            if pitch > 90:
+                pitch -= 180
+            elif pitch < -90:
+                pitch += 180
+            return Pose(yaw, -pitch, roll)
+    # re-enrol with a stored ratio-neutral (or PnP failure): the chin-free nose-ratio proxy, calibrated
     roll = roll_from_eyes(landmarks68)
     p = angles_from_ratios(ratios(landmarks68, roll), neutral)
     if p is None:

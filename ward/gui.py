@@ -394,7 +394,7 @@ def free_move_enroll(st: Store, cap: Capture, models: Models, cams: dict, mirror
             now = time.monotonic()
             sbox = state["lmfilter"].smooth_box(box, now)
             lm68 = state["lmfilter"](models.landmarks68(gray_n, sbox), now)
-            raw = posemod.estimate(lm68, w, h, shape3d=state["shape3d"], neutral=state.get("neutral_ratios"))
+            raw = posemod.estimate(lm68, w, h, shape3d=state["shape3d"], neutral=state.get("neutral_ratios"), pnp=models.has_dlib)
             if raw is not None:
                 if len(state["tracks"]) < MAX_TRACKS:
                     state["tracks"].append(lm68.astype(np.float32))
@@ -846,7 +846,7 @@ def guided_setup(st: Store, cap: Capture, models: Models, cams: dict, rec: dict,
             if measure_neutral and ready and not st_data.get("main") and box.w >= MIN_ENROLL_FACE_PX:
                 sbox = st_data["lmfilter"].smooth_box(box, now)
                 lm68n = st_data["lmfilter"](models.landmarks68(gray_n, sbox), now)
-                rawn = posemod.estimate(lm68n, w, h, shape3d=shape3d, neutral=neutral)
+                rawn = posemod.estimate(lm68n, w, h, shape3d=shape3d, neutral=neutral, pnp=models.has_dlib)
                 if rawn is not None:
                     fn = st_data["filter"](rawn, now)
                     st_data["neutral_samples"].append((fn.yaw, fn.pitch))
@@ -872,7 +872,7 @@ def guided_setup(st: Store, cap: Capture, models: Models, cams: dict, rec: dict,
             face_w = int(box.w)
             sbox = st_data["lmfilter"].smooth_box(box, now)
             lm68 = st_data["lmfilter"](models.landmarks68(gray_n, sbox), now)
-            raw = posemod.estimate(lm68, w, h, shape3d=shape3d, neutral=neutral)
+            raw = posemod.estimate(lm68, w, h, shape3d=shape3d, neutral=neutral, pnp=models.has_dlib)
             if raw is not None:
                 filt = st_data["filter"](raw, now)
                 if shape3d is not None:
@@ -1234,7 +1234,7 @@ def calibration_session(st, cap: Capture, models: Models, cams: dict, rec: dict,
         if box is not None and box.w >= MIN_ENROLL_FACE_PX and light_state != "dark":
             sbox = state["lmfilter"].smooth_box(box, now)
             lm68 = state["lmfilter"](models.landmarks68(gray_n, sbox), now)
-            raw = posemod.estimate(lm68, w, h, shape3d=shape3d, neutral=neutral)
+            raw = posemod.estimate(lm68, w, h, shape3d=shape3d, neutral=neutral, pnp=models.has_dlib)
             if raw is not None:
                 filt = state["filter"](raw, now)
                 if shape3d is not None:

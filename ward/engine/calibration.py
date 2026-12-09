@@ -68,7 +68,7 @@ PASS_TIMEOUT_S = 15.0                # then move on with what was measured
 # yaw < 0 = the user turns to THEIR left (matches the enrollment hint the user already likes).
 SETUP_POSES = [
     ("C/level", "centre", "Look here",      (0.0,   0.0)),
-    ("C/up",    "up",     "Look up",        (0.0,  12.0)),    # 15→18→12: the nose-ratio pitch estimate saturates & INVERTS past ~+12° on a low (laptop) camera — a +18 target was unreachable, so the user kept pushing up until the estimate flipped negative. +12 is holdable in-range.
+    ("C/up",    "up",     "Look up",        (0.0,  16.0)),    # 18→12→16: the 2-D nose-ratio pitch inverted past ~+12° (so +18 was unreachable); the chin-free PnP (pose.estimate) is now monotonic well past +25°, so a deeper +16 target is reachable again, and the 12° band keeps it holdable even for a shorter up-range
     ("C/down",  "down",   "Look down",      (0.0, -20.0)),    # -18→-24→-20: now that targets are neutral-relative (gui.guided_setup measures the user's resting pitch and re-centres), -24 of real down-look was a stretch on a low camera; -20 is reachable and still deep
     ("L1/level","left",   "Turn left",      (-28.0, 0.0)),    # was -20 — a real turn, still below the dlib ~30-35° knee
     ("R1/level","right",  "Turn right",     (28.0,  0.0)),    # was +20
@@ -86,9 +86,9 @@ CONDITION_POSES = [p for p in SETUP_POSES if p[1] in ("centre", "down", "left", 
 RING_POSES = [
     ("R/centre", "centre",    "Look here",             (0.0,   0.0)),
     ("R/e",      "right",     "Turn right",            (28.0,  0.0)),
-    ("R/ne",     "upright",   "Up and to the right",   (19.8,  10.0)),
-    ("R/n",      "up",        "Look up",               (0.0,   12.0)),
-    ("R/nw",     "upleft",    "Up and to the left",    (-19.8, 10.0)),
+    ("R/ne",     "upright",   "Up and to the right",   (19.8,  12.0)),
+    ("R/n",      "up",        "Look up",               (0.0,   16.0)),
+    ("R/nw",     "upleft",    "Up and to the left",    (-19.8, 12.0)),
     ("R/w",      "left",      "Turn left",             (-28.0, 0.0)),
     ("R/sw",     "downleft",  "Down and to the left",  (-19.8, -17.0)),
     ("R/s",      "down",      "Look down",             (0.0,  -20.0)),

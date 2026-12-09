@@ -197,7 +197,7 @@ def run_setup(world: World, max_s: float = 240.0, condition: str = "", poses=Non
     # the scripted user follows the window: when it shows a new target, the user starts moving
     real_step_snaps = screen.snaps
 
-    def estimate(lm, w, h, shape3d=None, neutral=None):
+    def estimate(lm, w, h, shape3d=None, neutral=None, pnp=True):
         t = clock() - world.t0
         y, p = world.pose(t)
         return posemod.Pose(sgn * y, p, 0.0)              # camera convention in, display out of gui

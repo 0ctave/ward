@@ -91,9 +91,10 @@ class PoseTests(unittest.TestCase):
             # ~25 % on this face, so tolerance grows with the angle (the direction and the top rows are right)
             self.assertAlmostEqual(p.yaw, yaw, delta=3 + 0.3 * abs(yaw), msg=f"yaw at {(yaw, pitch)} → {p}")
             self.assertAlmostEqual(p.pitch, pitch, delta=3 + 0.3 * abs(pitch), msg=f"pitch at {(yaw, pitch)} → {p}")
-        # without calibration this face reads far from neutral even when it is neutral
+        # the chin-free PnP (no stored ratio-neutral) recovers rotation robustly even on a
+        # differently-proportioned face — a neutral face reads ~0 without any calibration
         p0 = pose.estimate(lm_at(0, 0), W, H)
-        self.assertGreater(abs(p0.pitch) + abs(p0.yaw), 4)
+        self.assertLess(abs(p0.pitch) + abs(p0.yaw), 6)
 
     def test_display_space_is_applied_exactly_once(self):
         from ward import gui
