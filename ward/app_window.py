@@ -131,7 +131,7 @@ class Runner:
         if self.busy:
             self.console.write("… a command is still running\n"); return False
         cmd = priv_cmd(argv) if privileged else ward_cmd(argv)
-        self.console.write(f"$ {'sudo ' if privileged and not ROOT else ''}ward {' '.join(argv)}\n")
+        self.console.write(f"$ {'🔑 ' if privileged and not ROOT else ''}ward {' '.join(argv)}\n")
         appui._set_pill(self.console.state, "running", "accent")
         if self.on_start and not capture:
             self.on_start()
@@ -304,8 +304,11 @@ class App(Adw.Application):
     def run_cmd(self, argv, stdin_text=None, privileged=True, people=False, then_refresh=True):
         if argv and argv[0] in CAMERA_CMDS and "--text" not in argv:
             return self.camera_session(argv)
+        # refresh people only when the action actually changed the store (people=True), not just because
+        # the People page is open — an ordinary settings change shouldn't drag a (privileged) `models --json`
+        # store re-read along with it.
         self.runner.run(argv, privileged, stdin_text,
-                        on_done=(lambda rc: self.refresh(people=people or self.people is not None)) if then_refresh else None)
+                        on_done=(lambda rc: self.refresh(people=people)) if then_refresh else None)
 
     # ---- camera sessions (registration, calibration) inside this window
     def _camera_page(self):
@@ -339,7 +342,7 @@ class App(Adw.Application):
         appui._set_pill(cw.pill_over, "Waiting for authorisation…", "")
         self._back_page = self.stack.get_visible_child_name() or "people"
         self.stack.set_visible_child_name("camera"); self.side.set_sensitive(False)
-        self.console.write(f"$ {'sudo ' if not ROOT else ''}ward {' '.join(argv)}\n")
+        self.console.write(f"$ {'🔑 ' if not ROOT else ''}ward {' '.join(argv)}\n")
         appui._set_pill(self.console.state, "running", "accent")
         try:
             proc = subprocess.Popen(priv_cmd(argv + ["--stream-ui"]), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -628,7 +631,10 @@ class App(Adw.Application):
         user = rep["user"]
         if self.people is None:
             g = self._group(p, "People who can unlock this login", "Face models are kept readable by root only.")
-            self._row(g, "Show people", "asks for the administrator password", "changes-prevent-symbolic", "Show", self.load_people, style="suggested-action")
+            # register directly without first unlocking the list — enrolment reveals the list on finish
+            self._row(g, "Register my face", "set up your face in one guided window", "list-add-symbolic",
+                      "Register", lambda: self.run_cmd(ENROL, people=True), style="suggested-action")
+            self._row(g, "Show people", "asks for the administrator password", "changes-prevent-symbolic", "Show", self.load_people)
             return
         g = self._group(p, "People who can unlock this login",
                         "Any registered face unlocks this account. Register only people you would give your password to.")

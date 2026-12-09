@@ -9,9 +9,10 @@ the CLI stays complete on its own and the two can never disagree.
 
 Privileges: the window runs as the logged-in user — a GUI toolkit never runs as root. Reading the
 status, the config and the log needs nothing; each action that touches /etc/ward, PAM or the
-keyring runs through `pkexec` (polkit action org.ward.app: administrator password, asked
-for each action — not remembered, so no other process can reuse it). The face store is 0600, so the People page asks once to show it and reads it
-via `ward models --json`. Started as root (`sudo ward app`) it simply runs everything directly.
+keyring runs through `pkexec` (polkit action org.ward.app: administrator password). The policy is
+`auth_admin_keep`, so an authorisation is remembered for a few minutes in the active session — a
+multi-step setup (or an action and its follow-up store read) asks ONCE, not per step. The face
+store is 0600, read via `ward models --json`. Started as root (`sudo ward app`) it runs directly.
 """
 from __future__ import annotations
 
