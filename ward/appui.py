@@ -343,21 +343,36 @@ class CoachView(Gtk.DrawingArea):
         self.dark = True
         self.yaw = self.pitch = 0.0                   # the DISPLAYED angle (eased toward the target)
         self._tyaw = self._tpitch = 0.0              # the target angle the next pose asks for
+        self._vyaw = self._vpitch = 0.0              # spring velocity → a small snap into place
         self.cue = "centre"
         self.progress = 0.0
         self.ok = False
         self.ring = None             # merged scan: {segs, done, active}; else a demonstrated pose
         self.lean_scale = None       # live face-width ratio for the depth (lean) passes
+        self._pops = []              # [(seg_index, t)] recent segment-complete pops
+        self._prev_done = []
+        self._ok_since = None        # when `ok` began (draw-on check on the done card)
+        self._bob_t = -9.0           # time of the last "earned a segment" happy bob
         self._t0 = time.monotonic()
-        self._anim = None
+        self._anim = None            # frame-clock tick handle (perf: vsync, auto-throttled when hidden)
+        self._idle = 0
+
+    def _now(self) -> float:
+        return time.monotonic() - self._t0
 
     def set_pose(self, yaw, pitch, cue="centre", progress: float = 0.0, ok: bool = False, ring=None,
                  lean_scale=None) -> None:
-        # the head EASES to a new angle instead of snapping (the _tick lerps self.yaw/pitch toward the
-        # target each frame). In the merged scan `yaw`/`pitch` are the LIVE head estimate and the easing
-        # smooths the ±4° estimator jitter — so the shield follows the user without the visual stutter.
-        # cue/progress/ok/ring are immediate so the coverage ring and arrow stay responsive. lean_scale is
-        # the live face-width ratio for the depth (lean) passes — smoothed so the head doesn't flicker.
+        # the head springs toward the live head estimate (dead-banded against ±2° jitter so it's steady
+        # when still, snappy on real moves); cue/progress/ok/ring are immediate. lean_scale (the live
+        # face-width ratio) is low-passed so the depth head doesn't flicker.
+        now = self._now()
+        if ring is not None:                          # a newly-covered segment → a pop + a happy bob
+            done = ring.get("done") or []
+            for i, d in enumerate(done):
+                if d and not (i < len(self._prev_done) and self._prev_done[i]):
+                    self._pops.append((i, now)); self._bob_t = now
+            self._prev_done = list(done)
+        self._ok_since = (self._ok_since or now) if ok else None
         self._tyaw = yaw or 0.0
         self._tpitch = pitch or 0.0
         self.cue = cue or "centre"
@@ -368,34 +383,65 @@ class CoachView(Gtk.DrawingArea):
             self.lean_scale = None
         else:
             self.lean_scale = lean_scale if self.lean_scale is None else self.lean_scale + (lean_scale - self.lean_scale) * 0.3
+        self._idle = 0
         if self._anim is None:
-            self._anim = GLib.timeout_add(1000 // 60, self._tick)
+            self._anim = self.add_tick_callback(self._on_tick)
         self.queue_draw()
 
-    def _tick(self) -> bool:
-        # Speed-adaptive follow: DEAD-BAND the ±2° pose-estimator jitter so the head is rock-steady when
-        # the user is still (the "moving when still" wobble), but follow a real move snappily (ramped
-        # ease up to ~0.5/frame) so it never feels laggy. Measured on-target jitter was ~0.5-2°/frame.
-        moved = False
-        for a, t in (("yaw", "_tyaw"), ("pitch", "_tpitch")):
-            cur, tgt = getattr(self, a), getattr(self, t)
+    def _on_tick(self, widget, clock) -> bool:
+        # vsync-aligned frame clock (replaces a perpetual 60fps GLib timeout): auto-throttles when the
+        # window is hidden, and STOPS when the coach is fully static — no idle 60fps spin on weak CPUs.
+        now = self._now()
+        moving = False
+        for a, t, v in (("yaw", "_tyaw", "_vyaw"), ("pitch", "_tpitch", "_vpitch")):
+            cur, tgt, vel = getattr(self, a), getattr(self, t), getattr(self, v)
             d = tgt - cur
-            mag = abs(d)
-            factor = 0.06 + 0.44 * min(1.0, max(0.0, (mag - 1.6) / 4.0))
-            if mag >= 0.05:
-                setattr(self, a, tgt if mag < 0.1 else cur + d * factor)
-                moved = moved or mag > 0.3
-        self.queue_draw()
-        return True
+            if abs(d) < 2.0 and abs(vel) < 0.3:        # inside the ±2° jitter band and settled → hold (no wobble)
+                setattr(self, v, 0.0); continue
+            vel = vel * 0.3 + d * 0.4                   # spring: reaches in ~2 frames with a tiny ~1° overshoot
+            setattr(self, v, vel); setattr(self, a, cur + vel)
+            moving = True
+        self._pops = [(i, ts) for (i, ts) in self._pops if now - ts < 0.6]
+        live = (self.ring is not None) or self.ok or (0.0 < self.progress < 1.0)   # pulse/throb layers animate
+        if moving or self._pops or live:
+            self.queue_draw(); self._idle = 0
+            return True
+        self._idle += 1
+        if self._idle <= 2:
+            self.queue_draw(); return True
+        self._anim = None                              # fully idle → stop the clock (resumes on the next set_pose)
+        return False
 
     def stop(self) -> None:
         if self._anim is not None:
-            GLib.source_remove(self._anim); self._anim = None
+            self.remove_tick_callback(self._anim); self._anim = None
 
     def _draw(self, area, cr, W, H):
-        coachmod.draw(cr, W, H, yaw=self.yaw, pitch=self.pitch, cue=self.cue,
-                      progress=self.progress, ok=self.ok, accent=self.accent,
-                      dark=self.dark, t=time.monotonic() - self._t0, ring=self.ring, lean_scale=self.lean_scale)
+        now = self._now()
+        # blink every ~4.5s while scanning (not on the done card)
+        blink = 0.0
+        if self.ring is not None and not self.ok:
+            ph = now % 4.5
+            if ph < 0.16:
+                blink = math.sin(ph / 0.16 * math.pi)
+        # a small damped happy-bob the instant a segment is earned
+        bob, ba = 0.0, now - self._bob_t
+        if 0.0 <= ba < 0.5:
+            bob = -math.sin(ba / 0.5 * math.pi) * math.exp(-ba * 4.0) * min(W, H) * 0.022
+        # the eyes glance toward the next target (friendly "look here")
+        gx = gy = 0.0
+        act = self.ring.get("active") if self.ring else None
+        if act is not None and self.ring.get("segs") and 0 <= act < len(self.ring["segs"]):
+            seg = self.ring["segs"][act]
+            gx = max(-1.0, min(1.0, seg[0] / 28.0)) * 5.0
+            gy = -max(-1.0, min(1.0, seg[1] / 24.0)) * 5.0
+        done_all = self.ok and self.ring is None
+        check_age = (now - self._ok_since) if (done_all and self._ok_since is not None) else None
+        pops = [(i, now - ts) for (i, ts) in self._pops]
+        coachmod.draw(cr, W, H, yaw=self.yaw, pitch=self.pitch, cue=self.cue, progress=self.progress,
+                      ok=self.ok, accent=self.accent, dark=self.dark, t=now, ring=self.ring,
+                      lean_scale=self.lean_scale, done_all=done_all, pops=pops, check_age=check_age,
+                      blink=blink, bob=bob, glance=(gx, gy))
 
 
 class CoverageView(Gtk.DrawingArea):

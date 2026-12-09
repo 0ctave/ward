@@ -1,0 +1,1 @@
+- Coach render performance: the per-frame redraw moved from a perpetual 60fps GLib timeout to GTK's frame clock with a dirty/idle flag (vsync-aligned, auto-throttled when hidden, stops when static), and the stream-ui snapshot JPEG quality dropped 72→40 (~half the encode+decode cost, invisible on the small camera chip)

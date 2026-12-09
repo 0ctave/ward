@@ -60,34 +60,52 @@ def _seg_angle(seg) -> float:
     return math.atan2(-pitch, yaw)
 
 
-def _coverage_ring(cr, cx, cy, R, ring, accent, pulse) -> None:
+def _coverage_ring(cr, cx, cy, R, ring, accent, pulse, pops=None) -> None:
     """Face-ID-style segmented ring: a tick per direction, green once covered, the active one
-    pulsing in the accent, the rest faint — so the user always sees what's left to fill."""
+    pulsing in the accent, the rest faint. Clean: no black halos (they smeared into the next
+    segment's green) — covered/active segments get a soft same-colour glow instead. Covered
+    directions are linked by a faint constellation so progress reads as a growing shape, and a
+    thin arc pops outward the instant a segment is earned."""
     segs = ring.get("segs") or []
     done = ring.get("done") or []
     active = ring.get("active")
     cr.set_line_cap(cairo.LINE_CAP_ROUND)
-    # a faint base circle ties the segments together
-    cr.set_source_rgba(*accent, 0.10); cr.set_line_width(max(2.0, R * 0.012))
-    cr.arc(cx, cy, R, 0, 2 * math.pi); cr.stroke()
+    # constellation: faint green chords between covered directions (behind the head, very subtle)
+    pts = [(cx + math.cos(_seg_angle(s)) * R * 0.8, cy + math.sin(_seg_angle(s)) * R * 0.8)
+           for i, s in enumerate(segs) if i < len(done) and done[i]]
+    if len(pts) >= 2:
+        cr.set_source_rgba(*GREEN, 0.11); cr.set_line_width(1.6)
+        cr.move_to(*pts[0])
+        for p in pts[1:]:
+            cr.line_to(*p)
+        cr.close_path(); cr.stroke()
     for k, seg in enumerate(segs):
         ang = _seg_angle(seg)
         a0, a1 = ang - 0.30, ang + 0.30
         if k == active:
-            col, alpha, lw = accent, 0.5 + 0.5 * pulse, R * 0.055
+            col, alpha, lw = accent, 0.55 + 0.45 * pulse, R * 0.055
         elif k < len(done) and done[k]:
             col, alpha, lw = GREEN, 0.95, R * 0.05
         else:
-            col, alpha, lw = accent, 0.26, R * 0.042
-        cr.set_source_rgba(0, 0, 0, 0.3); cr.set_line_width(lw + 3)
-        cr.arc(cx, cy, R, a0, a1); cr.stroke()
+            col, alpha, lw = accent, 0.22, R * 0.04
+        if k == active or (k < len(done) and done[k]):      # soft same-colour glow (no muddy black halo)
+            cr.set_source_rgba(*col, 0.16); cr.set_line_width(lw + 5)
+            cr.arc(cx, cy, R, a0 - 0.02, a1 + 0.02); cr.stroke()
         cr.set_source_rgba(*col, alpha); cr.set_line_width(lw)
         cr.arc(cx, cy, R, a0, a1); cr.stroke()
+    # segment-complete pop: a thin arc bursts outward as the segment turns green (feels earned)
+    for pi, age in (pops or ()):
+        if 0 <= pi < len(segs) and 0.0 <= age < 0.5:
+            ang = _seg_angle(segs[pi])
+            cr.set_source_rgba(*GREEN, 0.55 * (1.0 - age / 0.5)); cr.set_line_width(3.0)
+            cr.arc(cx, cy, R + age * 26.0, ang - 0.30, ang + 0.30); cr.stroke()
 
 
 def draw(cr, W: int, H: int, *, yaw: float = 0.0, pitch: float = 0.0, cue: str = "centre",
          progress: float = 0.0, ok: bool = False, accent=(0.21, 0.52, 0.89),
-         dark: bool = True, t: float = 0.0, ring=None, lean_scale: float | None = None) -> None:
+         dark: bool = True, t: float = 0.0, ring=None, lean_scale: float | None = None,
+         done_all: bool = False, pops=None, check_age: float | None = None,
+         blink: float = 0.0, bob: float = 0.0, glance=(0.0, 0.0)) -> None:
     """Render one coach frame into `cr` (sized W×H). All geometry is placed in device space via the
     two mappers below, so line widths stay crisp regardless of the pose scaling.
 
@@ -106,7 +124,9 @@ def draw(cr, W: int, H: int, *, yaw: float = 0.0, pitch: float = 0.0, cue: str =
         lean = max(0.7, min(1.45, lean_scale))
     else:
         lean = 1.1 if cue == "closer" else (0.9 if cue == "away" else 1.0)
-    hw = min(W, H) * 0.19                      # head half-width in device px
+    # breathing idle: the head gently scales while waiting at the hub, so it feels alive (not frozen)
+    breathe = 1.0 + 0.015 * math.sin(t * 2.2) if (cue == "centre" and ring is not None and not ok) else 1.0
+    hw = min(W, H) * 0.19 * breathe            # head half-width in device px
     k = hw / 56.0 * lean                       # mock-units → device scale
     cx, cy = W * 0.5, H * 0.52                  # a touch low: leaves the top band for the word label
 
@@ -160,7 +180,7 @@ def draw(cr, W: int, H: int, *, yaw: float = 0.0, pitch: float = 0.0, cue: str =
     if ring is not None:
         # merged Face-ID scan: the segmented coverage ring replaces the single hold-ring; the active
         # segment also carries a thin progress fill as the user holds that direction.
-        _coverage_ring(cr, cx, cy, Rring, ring, accent, pulse)
+        _coverage_ring(cr, cx, cy, Rring, ring, accent, pulse, pops)
         active = ring.get("active")
         segs = ring.get("segs") or []
         if progress > 0 and active is not None and 0 <= active < len(segs):
@@ -172,9 +192,9 @@ def draw(cr, W: int, H: int, *, yaw: float = 0.0, pitch: float = 0.0, cue: str =
             # the user sees it's working and holds still instead of wandering off looking for a cue.
             cr.set_source_rgba(*GREEN, 0.92); cr.set_line_width(max(3.5, hw * 0.06))
             cr.arc(cx, cy, Rring, -math.pi / 2, -math.pi / 2 + 2 * math.pi * min(1.0, progress)); cr.stroke()
-        if ok:
-            # a decisive "arrived" confirm: the whole ring flashes green with a soft glow (multi-channel
-            # with the segment turning green + the "Got it" pill + chime), so the user KNOWS to stop.
+        if ok and done_all:
+            # the FULL green-ring flash is reserved for the genuine finish (so one pose done ≠ all done);
+            # a single segment arriving is confirmed lightly by its own green + the pop above.
             cr.set_source_rgba(*GREEN, 0.98); cr.set_line_width(max(3.5, hw * 0.07))
             cr.arc(cx, cy, Rring, 0, 2 * math.pi); cr.stroke()
             cr.set_source_rgba(*GREEN, 0.14 + 0.18 * pulse); cr.set_line_width(max(6.0, hw * 0.13))
@@ -192,20 +212,26 @@ def draw(cr, W: int, H: int, *, yaw: float = 0.0, pitch: float = 0.0, cue: str =
             cr.set_source_rgba(*glow, 0.95); cr.set_line_width(max(3.5, hw * 0.07))
             cr.arc(cx, cy, Rring, -math.pi / 2, -math.pi / 2 + 2 * math.pi * min(1.0, progress)); cr.stroke()
 
-    cr.save(); cr.translate(sx_off, sy_off)        # the head slides to where it looks (ring mode)
-    # silhouette: glow underlay then the solid shield
-    _shield(cr, S); cr.set_source_rgba(*glow, 0.20); cr.set_line_width(max(6.0, hw * 0.20))
-    cr.set_line_join(cairo.LINE_JOIN_ROUND); cr.stroke()
+    cr.save(); cr.translate(sx_off, sy_off + bob)   # the head slides to where it looks (ring mode) + a happy bob
+    # soft CONCENTRIC glow hugging the shield (depth) — replaces the fat offset stroke, which separated
+    # from the fill once the head slid and read as a ghost/double outline.
+    sg = cairo.RadialGradient(cx, cy, hw * 0.55, cx, cy, hw * 1.45)
+    sg.add_color_stop_rgba(0.0, *glow, 0.16)
+    sg.add_color_stop_rgba(1.0, *glow, 0.0)
+    cr.set_source(sg); cr.arc(cx, cy, hw * 1.45, 0, 2 * math.pi); cr.fill()
     _shield(cr, S); cr.set_source_rgba(*panel, 1.0); cr.fill_preserve()
+    cr.set_line_join(cairo.LINE_JOIN_ROUND)
     cr.set_source_rgba(*edge, 1.0); cr.set_line_width(max(1.6, hw * 0.046)); cr.stroke()
 
     # face plane: eyes + mouth (no brows/nose — kept minimal, both on one plane). Each eye squashes
     # to an ellipse under the same projection as the face, so the far eye reads smaller as it turns.
     er = max(2.0, hw * 0.09)
+    gx, gy = glance                            # the eyes glance toward the next target (friendly "look here")
     cr.set_source_rgba(*edge, 1.0)
     for ex in (-20.0, 20.0):
-        ecx, ecy, f = _proj(ex, -18.0, ZFACE)
-        cr.save(); cr.translate(ecx, ecy); cr.scale(max(0.2, ca * f), max(0.2, cb * f))
+        ecx, ecy, f = _proj(ex + gx, -18.0 + gy, ZFACE)
+        cr.save(); cr.translate(ecx, ecy)
+        cr.scale(max(0.2, ca * f), max(0.05, cb * f) * (1.0 - 0.85 * blink))   # blink squashes the eye vertically
         cr.arc(0.0, 0.0, er, 0, 2 * math.pi); cr.fill(); cr.restore()
     cr.set_source_rgba(*edge, 1.0); cr.set_line_width(max(2.0, hw * 0.06)); cr.set_line_cap(cairo.LINE_CAP_ROUND)
     cr.move_to(*F(-14.0, 14.0)); cr.curve_to(*F(-5.0, 20.0), *F(5.0, 20.0), *F(14.0, 14.0)); cr.stroke()
@@ -234,8 +260,8 @@ def draw(cr, W: int, H: int, *, yaw: float = 0.0, pitch: float = 0.0, cue: str =
             seg_r = math.hypot(seg[0], seg[1])
             proj = (yaw * seg[0] + pitch * seg[1]) / seg_r if seg_r > 1 else 0.0
             overshoot = seg_r > 1 and proj > seg_r + 8.0
-            r0 = Rring - hw * 0.5
-            reach = max(10.0, hw * 0.34) * throb
+            r0 = Rring + hw * 0.18          # OUTSIDE the ring, in the clear margin — no longer buried under the head
+            reach = max(10.0, hw * 0.3) * throb
             inner = (cx + math.cos(ang) * r0, cy + math.sin(ang) * r0)
             outer = (cx + math.cos(ang) * (r0 + reach), cy + math.sin(ang) * (r0 + reach))
             (bx, by), (tx, ty) = (outer, inner) if overshoot else (inner, outer)
@@ -248,20 +274,19 @@ def draw(cr, W: int, H: int, *, yaw: float = 0.0, pitch: float = 0.0, cue: str =
             for side in (-1, 1):
                 cr.move_to(tx, ty); cr.line_to(tx - math.cos(hdir + side * 0.5) * hd, ty - math.sin(hdir + side * 0.5) * hd)
             cr.stroke()
-        elif cue in ("closer", "away"):        # lean tail (no segment): depth target + chevrons
+        elif cue in ("closer", "away"):        # lean tail (no segment): a dashed OVAL the head grows/shrinks to fill
             inward = cue == "closer"
-            # a dashed shield at the size to reach: the live head (sized to the real face) grows INTO it
-            # (lean in) or shrinks TO it (lean back) — depth you can see, not just a word.
-            goal = 1.3 if inward else 0.74
-            kk = hw / 56.0 * goal
-            cr.save(); cr.set_dash([9, 8]); cr.set_source_rgba(*accent, 0.6); cr.set_line_width(max(2.0, hw * 0.035))
-            _shield(cr, lambda mx, my: (cx + kk * mx, cy + kk * my)); cr.stroke(); cr.restore()
-            cr.set_line_cap(cairo.LINE_CAP_ROUND); cr.set_line_join(cairo.LINE_JOIN_ROUND)
-            for sign in (-1, 1):
-                bx = sign * (72 if inward else 100)
-                tipx = bx + sign * (-18 if inward else 18)
-                cr.set_source_rgba(*accent, 0.9); cr.set_line_width(max(3.0, hw * 0.09))
-                cr.move_to(*U(bx, -16)); cr.line_to(*U(tipx, 0)); cr.line_to(*U(bx, 16)); cr.stroke()
+            # a clean concentric dashed oval at the size to reach — the live head (sized to the real face)
+            # grows to FILL it (lean in) or shrinks INTO it (lean back). An oval, not a shield outline, so
+            # there's no flat top edge reading as a stray box. Size + the word carry the direction; it fades
+            # as the head nears the target.
+            goal = 1.22 if inward else 0.76
+            rx, ry = hw * goal * 1.02, hw * goal * 1.2
+            gap = min(1.0, abs(lean - goal) / 0.3) if lean_scale is not None else 1.0
+            cr.set_dash([9, 8]); cr.set_line_cap(cairo.LINE_CAP_ROUND)
+            cr.set_source_rgba(*accent, 0.3 + 0.45 * gap); cr.set_line_width(max(2.0, hw * 0.035))
+            cr.save(); cr.translate(cx, cy); cr.scale(rx, ry); cr.arc(0, 0, 1, 0, 2 * math.pi); cr.restore()
+            cr.stroke(); cr.set_dash([])
         elif cue == "light":                   # light tail: a small sun above the head
             lx, ly = U(0, -118); lr = hw * 0.26
             cr.set_source_rgba(*accent, 0.9); cr.set_line_width(max(3.0, hw * 0.08))
@@ -294,14 +319,23 @@ def draw(cr, W: int, H: int, *, yaw: float = 0.0, pitch: float = 0.0, cue: str =
                 cr.line_to(lx + math.cos(a) * lr * 2.1, ly + math.sin(a) * lr * 2.1)
             cr.set_line_width(max(2.0, hw * 0.06)); cr.stroke()
 
-    # confirm check, top-right of the head (rides with the slid head)
+    # confirm check, nudged into the ring's clear margin off the shoulder (rides with the slid head + bob)
     if ok:
-        cr.save(); cr.translate(sx_off, sy_off)
-        bx, by = U(52, -52); br = max(10.0, hw * 0.30)
+        cr.save(); cr.translate(sx_off, sy_off + bob)
+        bx, by = U(58, -58); br = max(10.0, hw * 0.30)
         cr.arc(bx, by, br, 0, 2 * math.pi); cr.set_source_rgba(*GREEN, 1.0); cr.fill()
         cr.set_source_rgba(1, 1, 1, 1.0); cr.set_line_width(max(2.4, br * 0.22))
         cr.set_line_cap(cairo.LINE_CAP_ROUND); cr.set_line_join(cairo.LINE_JOIN_ROUND)
-        cr.move_to(bx - br * 0.42, by); cr.line_to(bx - br * 0.08, by + br * 0.38); cr.line_to(bx + br * 0.5, by - br * 0.42)
+        # draw-on: the tick strokes itself over ~0.25 s on the final done (check_age), static otherwise
+        prog = min(1.0, max(0.0, check_age / 0.25)) if check_age is not None else 1.0
+        p0 = (bx - br * 0.42, by); p1 = (bx - br * 0.08, by + br * 0.38); p2 = (bx + br * 0.5, by - br * 0.42)
+        cr.move_to(*p0)
+        if prog <= 0.5:
+            f = prog / 0.5
+            cr.line_to(p0[0] + (p1[0] - p0[0]) * f, p0[1] + (p1[1] - p0[1]) * f)
+        else:
+            cr.line_to(*p1); f = (prog - 0.5) / 0.5
+            cr.line_to(p1[0] + (p2[0] - p1[0]) * f, p1[1] + (p2[1] - p1[1]) * f)
         cr.stroke()
         cr.restore()
 
