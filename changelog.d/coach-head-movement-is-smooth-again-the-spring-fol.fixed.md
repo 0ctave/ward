@@ -1,0 +1,1 @@
+- Coach head movement is smooth again: the spring follow added in 0.10.0 reached the target in ~2 frames, but the enroll loop only sends ~14-18 pose updates/s, so the head snapped to each update then waited (stutter). Reverted to a gentle ramped ease that glides continuously between the sparse updates

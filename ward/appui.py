@@ -393,14 +393,18 @@ class CoachView(Gtk.DrawingArea):
         # window is hidden, and STOPS when the coach is fully static — no idle 60fps spin on weak CPUs.
         now = self._now()
         moving = False
-        for a, t, v in (("yaw", "_tyaw", "_vyaw"), ("pitch", "_tpitch", "_vpitch")):
-            cur, tgt, vel = getattr(self, a), getattr(self, t), getattr(self, v)
+        # Smooth RAMPED ease (not a fast spring): the enroll loop only sends ~14-18 pose updates/s, so a
+        # follow that snaps in ~2 frames just sits between updates and reads as stutter. A gentle factor
+        # for small deltas (steady against the ±2° jitter) ramping up for real turns keeps the head GLIDING
+        # between the sparse updates — smooth, not laggy. (Dropped the spring overshoot for this reason.)
+        for a, t in (("yaw", "_tyaw"), ("pitch", "_tpitch")):
+            cur, tgt = getattr(self, a), getattr(self, t)
             d = tgt - cur
-            if abs(d) < 2.0 and abs(vel) < 0.3:        # inside the ±2° jitter band and settled → hold (no wobble)
-                setattr(self, v, 0.0); continue
-            vel = vel * 0.3 + d * 0.4                   # spring: reaches in ~2 frames with a tiny ~1° overshoot
-            setattr(self, v, vel); setattr(self, a, cur + vel)
-            moving = True
+            mag = abs(d)
+            factor = 0.10 + 0.40 * min(1.0, max(0.0, (mag - 1.4) / 4.0))
+            if mag >= 0.05:
+                setattr(self, a, tgt if mag < 0.1 else cur + d * factor)
+                moving = moving or mag > 0.25
         self._pops = [(i, ts) for (i, ts) in self._pops if now - ts < 0.6]
         live = (self.ring is not None) or self.ok or (0.0 < self.progress < 1.0)   # pulse/throb layers animate
         if moving or self._pops or live:
