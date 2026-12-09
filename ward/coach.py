@@ -146,6 +146,11 @@ def draw(cr, W: int, H: int, *, yaw: float = 0.0, pitch: float = 0.0, cue: str =
 
     Rring = hw * 1.62 * lean
     cr.set_line_cap(cairo.LINE_CAP_ROUND)
+    # Merged scan: the shield SLIDES to where the head points (its position IS the guidance), so a
+    # diagonal becomes "slide the shield onto the glowing segment" — direct 2-D navigation instead of
+    # juggling yaw and pitch against a single arrow. The ring/arrow stay fixed; only the head moves.
+    sx_off = ny * Rring * 0.52 if ring is not None else 0.0
+    sy_off = -npi * Rring * 0.52 if ring is not None else 0.0
     if ring is not None:
         # merged Face-ID scan: the segmented coverage ring replaces the single hold-ring; the active
         # segment also carries a thin progress fill as the user holds that direction.
@@ -156,6 +161,11 @@ def draw(cr, W: int, H: int, *, yaw: float = 0.0, pitch: float = 0.0, cue: str =
             ang = _seg_angle(segs[active])
             cr.set_source_rgba(*GREEN, 0.95); cr.set_line_width(max(3.5, hw * 0.06))
             cr.arc(cx, cy, Rring, ang - 0.30, ang - 0.30 + 0.60 * min(1.0, progress)); cr.stroke()
+        elif progress > 0:
+            # the hub/centre and lean passes have no segment — fill the whole ring as the hold banks, so
+            # the user sees it's working and holds still instead of wandering off looking for a cue.
+            cr.set_source_rgba(*GREEN, 0.92); cr.set_line_width(max(3.5, hw * 0.06))
+            cr.arc(cx, cy, Rring, -math.pi / 2, -math.pi / 2 + 2 * math.pi * min(1.0, progress)); cr.stroke()
         if ok:
             # a decisive "arrived" confirm: the whole ring flashes green with a soft glow (multi-channel
             # with the segment turning green + the "Got it" pill + chime), so the user KNOWS to stop.
@@ -176,6 +186,7 @@ def draw(cr, W: int, H: int, *, yaw: float = 0.0, pitch: float = 0.0, cue: str =
             cr.set_source_rgba(*glow, 0.95); cr.set_line_width(max(3.5, hw * 0.07))
             cr.arc(cx, cy, Rring, -math.pi / 2, -math.pi / 2 + 2 * math.pi * min(1.0, progress)); cr.stroke()
 
+    cr.save(); cr.translate(sx_off, sy_off)        # the head slides to where it looks (ring mode)
     # silhouette: glow underlay then the solid shield
     _shield(cr, S); cr.set_source_rgba(*glow, 0.20); cr.set_line_width(max(6.0, hw * 0.20))
     cr.set_line_join(cairo.LINE_JOIN_ROUND); cr.stroke()
@@ -192,6 +203,7 @@ def draw(cr, W: int, H: int, *, yaw: float = 0.0, pitch: float = 0.0, cue: str =
         cr.arc(0.0, 0.0, er, 0, 2 * math.pi); cr.fill(); cr.restore()
     cr.set_source_rgba(*edge, 1.0); cr.set_line_width(max(2.0, hw * 0.06)); cr.set_line_cap(cairo.LINE_CAP_ROUND)
     cr.move_to(*F(-14.0, 14.0)); cr.curve_to(*F(-5.0, 20.0), *F(5.0, 20.0), *F(14.0, 14.0)); cr.stroke()
+    cr.restore()
 
     # directional arrows (filled triangles that throb), one per active component
     def _tri(mx, my, dirn):
@@ -253,14 +265,16 @@ def draw(cr, W: int, H: int, *, yaw: float = 0.0, pitch: float = 0.0, cue: str =
                 cr.line_to(lx + math.cos(a) * lr * 2.1, ly + math.sin(a) * lr * 2.1)
             cr.set_line_width(max(2.0, hw * 0.06)); cr.stroke()
 
-    # confirm check, top-right of the head
+    # confirm check, top-right of the head (rides with the slid head)
     if ok:
+        cr.save(); cr.translate(sx_off, sy_off)
         bx, by = U(52, -52); br = max(10.0, hw * 0.30)
         cr.arc(bx, by, br, 0, 2 * math.pi); cr.set_source_rgba(*GREEN, 1.0); cr.fill()
         cr.set_source_rgba(1, 1, 1, 1.0); cr.set_line_width(max(2.4, br * 0.22))
         cr.set_line_cap(cairo.LINE_CAP_ROUND); cr.set_line_join(cairo.LINE_JOIN_ROUND)
         cr.move_to(bx - br * 0.42, by); cr.line_to(bx - br * 0.08, by + br * 0.38); cr.line_to(bx + br * 0.5, by - br * 0.42)
         cr.stroke()
+        cr.restore()
 
 
 import cairo  # noqa: E402  (kept at the foot so the module docstring leads; cairo is the only dep)

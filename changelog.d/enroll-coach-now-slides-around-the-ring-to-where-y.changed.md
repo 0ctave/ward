@@ -1,0 +1,1 @@
+- Enroll coach now SLIDES around the ring to where your head points (its position = guidance), so hitting a diagonal is 'slide the shield onto the glowing segment' — direct 2-D navigation instead of juggling yaw and pitch. The centre/hub hold now fills the ring so you see it working and hold still
