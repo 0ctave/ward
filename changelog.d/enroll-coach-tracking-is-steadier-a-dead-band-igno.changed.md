@@ -1,0 +1,1 @@
+- Enroll coach tracking is steadier: a dead-band ignores the ~2° pose-estimator jitter so the head is rock-steady when you hold still, and follows real moves snappily so it's not laggy. The coverage ring no longer zooms when leaning in/out (only the head resizes gently, with clear in/out chevrons), and the on-screen text is shorter

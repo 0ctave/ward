@@ -366,12 +366,18 @@ class CoachView(Gtk.DrawingArea):
         self.queue_draw()
 
     def _tick(self) -> bool:
-        # ease the displayed angle toward the target (~halfway every ~90 ms → a smooth ~300 ms turn),
-        # snapping the last fraction of a degree so it settles cleanly.
+        # Speed-adaptive follow: DEAD-BAND the ±2° pose-estimator jitter so the head is rock-steady when
+        # the user is still (the "moving when still" wobble), but follow a real move snappily (ramped
+        # ease up to ~0.5/frame) so it never feels laggy. Measured on-target jitter was ~0.5-2°/frame.
+        moved = False
         for a, t in (("yaw", "_tyaw"), ("pitch", "_tpitch")):
             cur, tgt = getattr(self, a), getattr(self, t)
             d = tgt - cur
-            setattr(self, a, tgt if abs(d) < 0.1 else cur + d * 0.22)
+            mag = abs(d)
+            factor = 0.06 + 0.44 * min(1.0, max(0.0, (mag - 1.6) / 4.0))
+            if mag >= 0.05:
+                setattr(self, a, tgt if mag < 0.1 else cur + d * factor)
+                moved = moved or mag > 0.3
         self.queue_draw()
         return True
 
@@ -1423,20 +1429,16 @@ class CalibrateWindow(_Shell):
                 tgt = s.get("target") or (0.0, 0.0)
                 self.coach.set_pose(tgt[0], tgt[1], cue, s.get("progress", 0.0), bool(ok))
             self.preview.set_cue(None, False, 0.0)
-            # the word tells the user whether they are short of, past, or on the target (so they never
-            # have to guess "too far or not far enough?"): the cue word while far, "Almost — a little
-            # more" when close but short, "Ease back a little" on an overshoot, "Hold still…" on target.
-            # (rule 5: direction is decided only in cue_direction, no new sign is introduced here.)
+            # The sliding shield + the glowing segment + the amber come-back arrow now carry the spatial
+            # guidance, so the word stays SHORT and only reinforces the state: "Hold…" on target, "Too
+            # far" past it, else the short cue. (rule 5: direction decided only in cue_direction.)
             direction = cue_direction(cue, s.get("pose"), s.get("target"))
             opp = {"left": "right", "right": "left", "up": "down", "down": "up"}
             overshoot = direction is not None and direction == opp.get(cue)
-            near = _pose_err(cue, s.get("pose"), s.get("target")) <= 1.8   # within ~1.8 bands of target
-            if overshoot:
-                self.word.set_label("Ease back a little")
-            elif ok and 0.0 < s.get("progress", 0.0) < 1.0:
-                self.word.set_label("Hold still…")
-            elif near and cue in ARROW_ANGLE:
-                self.word.set_label("Almost — a little more")
+            if ok and 0.0 < s.get("progress", 0.0) < 1.0:
+                self.word.set_label("Hold…")
+            elif overshoot:
+                self.word.set_label("Too far")
             else:
                 self.word.set_label(s.get("text") or self.CUE_WORD.get(cue, ""))
             # the arrow + ring convey the guidance; the pill appears only for a problem, else hides

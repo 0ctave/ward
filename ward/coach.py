@@ -99,7 +99,7 @@ def draw(cr, W: int, H: int, *, yaw: float = 0.0, pitch: float = 0.0, cue: str =
     pulse = 0.5 + 0.5 * math.sin(t * 3.0)
     throb = 1.0 + 0.12 * (0.5 + 0.5 * math.sin(t * 3.9))
 
-    lean = 1.14 if cue == "closer" else (0.88 if cue == "away" else 1.0)
+    lean = 1.1 if cue == "closer" else (0.9 if cue == "away" else 1.0)   # gentle head resize; the ring stays put
     hw = min(W, H) * 0.19                      # head half-width in device px
     k = hw / 56.0 * lean                       # mock-units → device scale
     cx, cy = W * 0.5, H * 0.52                  # a touch low: leaves the top band for the word label
@@ -144,7 +144,7 @@ def draw(cr, W: int, H: int, *, yaw: float = 0.0, pitch: float = 0.0, cue: str =
     gr.add_color_stop_rgba(1.0, *glow, 0.0)
     cr.set_source(gr); cr.arc(cx, cy, hw * 1.9, 0, 2 * math.pi); cr.fill()
 
-    Rring = hw * 1.62 * lean
+    Rring = hw * 1.62                              # the coverage ring is a FIXED frame — it no longer zooms with lean (that read as jarring); only the head grows/shrinks a little
     cr.set_line_cap(cairo.LINE_CAP_ROUND)
     # Merged scan: the shield SLIDES to where the head points (its position IS the guidance), so a
     # diagonal becomes "slide the shield onto the glowing segment" — direct 2-D navigation instead of
@@ -242,6 +242,23 @@ def draw(cr, W: int, H: int, *, yaw: float = 0.0, pitch: float = 0.0, cue: str =
             for side in (-1, 1):
                 cr.move_to(tx, ty); cr.line_to(tx - math.cos(hdir + side * 0.5) * hd, ty - math.sin(hdir + side * 0.5) * hd)
             cr.stroke()
+        elif cue in ("closer", "away"):        # lean tail (no segment): converging/diverging chevrons
+            inward = cue == "closer"
+            cr.set_line_cap(cairo.LINE_CAP_ROUND); cr.set_line_join(cairo.LINE_JOIN_ROUND)
+            for sign in (-1, 1):
+                bx = sign * (72 if inward else 100)
+                tipx = bx + sign * (-18 if inward else 18)
+                cr.set_source_rgba(*accent, 0.9); cr.set_line_width(max(3.0, hw * 0.09))
+                cr.move_to(*U(bx, -16)); cr.line_to(*U(tipx, 0)); cr.line_to(*U(bx, 16)); cr.stroke()
+        elif cue == "light":                   # light tail: a small sun above the head
+            lx, ly = U(0, -118); lr = hw * 0.26
+            cr.set_source_rgba(*accent, 0.9); cr.set_line_width(max(3.0, hw * 0.08))
+            cr.arc(lx, ly, lr, 0, 2 * math.pi); cr.stroke()
+            for j in range(8):
+                a = j * math.pi / 4 + t * 0.6
+                cr.move_to(lx + math.cos(a) * lr * 1.5, ly + math.sin(a) * lr * 1.5)
+                cr.line_to(lx + math.cos(a) * lr * 2.1, ly + math.sin(a) * lr * 2.1)
+            cr.set_line_width(max(2.0, hw * 0.06)); cr.stroke()
     elif not ok:
         for d in arrow_flags(yaw, pitch, cue):
             _tri({"up": 0, "down": 0, "left": -106, "right": 106}[d],
