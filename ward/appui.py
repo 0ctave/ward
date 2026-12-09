@@ -385,40 +385,38 @@ class CoachView(Gtk.DrawingArea):
             self.lean_scale = lean_scale if self.lean_scale is None else self.lean_scale + (lean_scale - self.lean_scale) * 0.3
         self._idle = 0
         if self._anim is None:
-            self._anim = self.add_tick_callback(self._on_tick)
+            self._anim = GLib.timeout_add(1000 // 60, self._tick)   # plain 60fps timer (the frame clock added lag)
         self.queue_draw()
 
-    def _on_tick(self, widget, clock) -> bool:
-        # vsync-aligned frame clock (replaces a perpetual 60fps GLib timeout): auto-throttles when the
-        # window is hidden, and STOPS when the coach is fully static — no idle 60fps spin on weak CPUs.
+    def _tick(self) -> bool:
+        # Self-balancing ramped ease: a gentle factor for small deltas holds steady against the ±2° pose
+        # jitter, and as a real turn makes the gap grow past ~1.6° the factor ramps up to catch it — low
+        # lag without wobble (the balance that tested well before the frame-clock/spring detour). Stops the
+        # timer when the coach is fully static (perf), resumes on the next set_pose.
         now = self._now()
         moving = False
-        # Smooth RAMPED ease (not a fast spring): the enroll loop only sends ~14-18 pose updates/s, so a
-        # follow that snaps in ~2 frames just sits between updates and reads as stutter. A gentle factor
-        # for small deltas (steady against the ±2° jitter) ramping up for real turns keeps the head GLIDING
-        # between the sparse updates — smooth, not laggy. (Dropped the spring overshoot for this reason.)
         for a, t in (("yaw", "_tyaw"), ("pitch", "_tpitch")):
             cur, tgt = getattr(self, a), getattr(self, t)
             d = tgt - cur
             mag = abs(d)
-            factor = 0.10 + 0.40 * min(1.0, max(0.0, (mag - 1.4) / 4.0))
+            factor = 0.06 + 0.44 * min(1.0, max(0.0, (mag - 1.6) / 4.0))
             if mag >= 0.05:
                 setattr(self, a, tgt if mag < 0.1 else cur + d * factor)
                 moving = moving or mag > 0.25
         self._pops = [(i, ts) for (i, ts) in self._pops if now - ts < 0.6]
         live = (self.ring is not None) or self.ok or (0.0 < self.progress < 1.0)   # pulse/throb layers animate
         if moving or self._pops or live:
-            self.queue_draw(); self._idle = 0
-            return True
+            self._idle = 0
+            self.queue_draw(); return True
         self._idle += 1
         if self._idle <= 2:
             self.queue_draw(); return True
-        self._anim = None                              # fully idle → stop the clock (resumes on the next set_pose)
+        self._anim = None                              # fully idle → stop the timer; set_pose restarts it
         return False
 
     def stop(self) -> None:
         if self._anim is not None:
-            self.remove_tick_callback(self._anim); self._anim = None
+            GLib.source_remove(self._anim); self._anim = None
 
     def _draw(self, area, cr, W, H):
         now = self._now()
