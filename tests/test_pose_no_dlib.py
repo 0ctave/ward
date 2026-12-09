@@ -45,7 +45,7 @@ class Stub68(unittest.TestCase):
 
 class PoseSigns(unittest.TestCase):
     def _yaw(self, lm5):
-        p = pose.estimate(pose.stub68_from5(lm5), 640, 360, pnp=False)
+        p = pose.estimate(pose.stub68_from5(lm5), 640, 360)
         self.assertIsNotNone(p)
         return p
 
@@ -63,7 +63,7 @@ class PoseSigns(unittest.TestCase):
     def test_roll_sign(self):
         # right eye lower in the image (larger y) -> positive roll (matches roll_from_eyes)
         tilted = _lm5((40, 46), (60, 54), (50, 62), (43, 76), (57, 76))
-        self.assertGreater(pose.estimate(pose.stub68_from5(tilted), 640, 360, pnp=False).roll, 1.0)
+        self.assertGreater(pose.estimate(pose.stub68_from5(tilted), 640, 360).roll, 1.0)
 
 
 @unittest.skipIf(detect.dlib is not None, "exercises the dlib-absent fallback only")
