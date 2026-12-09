@@ -758,8 +758,6 @@ def guided_setup(st: Store, cap: Capture, models: Models, cams: dict, rec: dict,
     TIMEOUT = timeout or cal.PASS_TIMEOUT_S
 
     def satisfied(pose_disp, cue, face_w):
-        if cue == "light":
-            return True
         if cue == "closer":
             return face_w is not None and widths and face_w >= float(np.median(widths)) * 1.12
         if cue == "away":
@@ -949,12 +947,8 @@ def guided_setup(st: Store, cap: Capture, models: Models, cams: dict, rec: dict,
         # the sampler yields one every ~0.3–0.7 s, so 20 on-target frames (~0.7 s) left most
         # directional poses with < 3 samples once transition frames stopped counting
         got = max([len(cal.usable_rows(rows, target, cue, pose_tol)) for rows in caps[st_data["i"]].values()] or [0])
-        if cue == "light":                                # time to actually change the light, then samples
-            progress = min(1.0, elapsed / cal.LIGHT_PASS_MIN_S, got / NEED_S)
-            done = elapsed >= cal.LIGHT_PASS_MIN_S and got >= NEED_S
-        else:
-            progress = min(1.0, st_data["hits"] / NEEDN, got / NEED_S)
-            done = st_data["hits"] >= NEEDN and got >= NEED_S
+        progress = min(1.0, st_data["hits"] / NEEDN, got / NEED_S)
+        done = st_data["hits"] >= NEEDN and got >= NEED_S
         base.update({"phase": "run", "index": st_data["i"], "total": len(poses), "key": cue, "text": text,
                      "cue": cue, "pose": pose_disp, "target": _target_display(target, sgn), "progress": progress,
                      "ok": ok, "hits": st_data["hits"], "need": NEEDN, "elapsed": elapsed,

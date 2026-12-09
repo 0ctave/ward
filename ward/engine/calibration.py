@@ -5,7 +5,7 @@ user's real conditions afterwards.
 Two mechanisms:
 
 1. **The session** (`ward calibrate`, and the end of enrollment). A few guided passes
-   (look at the screen, at the keyboard, lean back, lean in, tilt, turn, change the light)
+   (look at the screen, at the keyboard, lean back, lean in, tilt, turn)
    while the lab evaluator measures every frame set: the fused live embedding's raw and
    whitened distance to the store, per spectrum. From those genuine distances:
        gate            = clamp(p95(raw) + MARGIN, GATE_MIN, GATE_MAX)
@@ -47,7 +47,7 @@ REFRESH_STEP = 0.20                  # max relative change of the whitening thre
 # (key, text, cue, condition) — the condition is checked on the DISPLAY-space pose (gui.to_display
 # applied once by the caller: display yaw > 0 = the user turned to their right as they see it in
 # the mirrored preview) and on the face width relative to the "screen" pass. None = any pose.
-#   cue: what the window draws — "centre" | "down" | "away" | "closer" | "tilt" | "left" | "right" | "light"
+#   cue: what the window draws — "centre" | "down" | "away" | "closer" | "tilt" | "left" | "right"
 PROMPTS = [
     ("screen",   "Look at the middle of the screen, as you normally sit.",                 "centre", {"yaw": (-10, 10), "pitch": (-10, 10)}),
     ("keyboard", "Look down at the keyboard, the way you do when a sudo prompt appears.",   "down",   {"pitch": (-90, -7)}),
@@ -56,7 +56,6 @@ PROMPTS = [
     ("tilt",     "Tilt your head a little to one side.",                                    "tilt",   {"roll_abs": (7, 90)}),
     ("left",     "Turn your head to the left, eyes on the screen.",                         "left",   {"yaw": (-90, -9)}),
     ("right",    "Turn your head to the right.",                                            "right",  {"yaw": (9, 90)}),
-    ("light",    "If you can, change the light now: lamp on or off, or shade the window.",  "light",  None),
 ]
 # a CONDITION (glasses, headset, night…) needs only a short sweep on top of the full enrolment
 NEED_FRAMES = 20                     # frame sets satisfying a pass before it is complete
@@ -74,13 +73,15 @@ SETUP_POSES = [
     ("R1/level","right",  "Turn right",     (28.0,  0.0)),    # was +20
     ("C/close", "closer", "Lean in — fill the circle",   (0.0, 0.0)),
     ("C/back",  "away",   "Lean back",                        (0.0, 0.0)),
-    ("C/level2","light",  "Change your light — lamp on/off, or turn to a window", (0.0, 0.0)),
 ]
+# NOTE: a "change your light" pass was removed — asking people to turn a lamp on/off or move to a
+# window mid-enrol is not something they can do at the computer, and it blocked the sweep. Varied
+# lighting is covered by the rolling refresh (calibration accepts across real daily light) instead.
 CONDITION_POSES = [p for p in SETUP_POSES if p[1] in ("centre", "down", "left", "right")]   # glasses/headset: 4 short passes
 
 # The segmented coverage ring (`ward enroll --style ring`): same capture/build backend, Face-ID-style
 # visuals. An ellipse of eight directions — yaw ±28, up +18 / down −24, the same reliable extents as
-# SETUP_POSES — plus the frontal hub, then the shared lean/light tail. Display space (yaw < 0 = the
+# SETUP_POSES — plus the frontal hub, then the shared lean tail. Display space (yaw < 0 = the
 # user's left, pitch > 0 = up), diagonal values are 0.707 × the axis radius. Every cue is in
 # DIRECTIONAL_CUES so each segment's frames are pose-filtered to it; labels carry no "2" (build fold).
 RING_POSES = [
@@ -93,7 +94,7 @@ RING_POSES = [
     ("R/sw",     "downleft",  "Down and to the left",  (-19.8, -17.0)),
     ("R/s",      "down",      "Look down",             (0.0,  -20.0)),
     ("R/se",     "downright", "Down and to the right", (19.8,  -17.0)),
-] + SETUP_POSES[-3:]       # the shared lean-in / lean-back / change-light tail
+] + SETUP_POSES[-2:]       # the shared lean-in / lean-back tail
 
 
 def satisfied(cond: dict | None, yaw, pitch, roll, face_w, baseline_w) -> bool | None:
@@ -387,7 +388,6 @@ DIRECTIONAL_CUES = ("centre", "up", "down", "left", "right", "upleft", "upright"
 
 NEED_SAMPLES = 9                     # usable embeddings a GUIDED (8-pose) pass collects: 4 model + 3 held out → pools 24/spectrum
 RING_NEED_SAMPLES = 8                # ring (12 poses) feeds the SAME pooled gate from more poses, so each holds less: 4 model + 2 held out → pools 24/spectrum
-LIGHT_PASS_MIN_S = 4.0               # the "change the light" pass stays open long enough to actually do it
 
 
 def pose_tolerance(target) -> tuple[float, float]:

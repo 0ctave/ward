@@ -126,8 +126,9 @@ class Passes(unittest.TestCase):
         st = col.feed(self._smp(yaw=-12, pitch=0, roll=0, face_w=100)); self.assertFalse(st["ok"])
         for _ in range(3): col.feed(self._smp(yaw=12, pitch=0, roll=0, face_w=100))
         self.assertEqual(col.current[0], "right")
-        col.skip(); self.assertEqual(col.current[0], "light")
-        for _ in range(3): st = col.feed(self._smp(yaw=None, face_w=100))  # light: any pose, unknown pose counts
+        # camera yaw −12 → display yaw +12 (mirrored): the user's right → completes 'right', the last pass
+        # now that the 'change your light' pass has been removed (people can't change the light mid-enrol)
+        for _ in range(3): st = col.feed(self._smp(yaw=-12, pitch=0, roll=0, face_w=100))
         self.assertTrue(st["finished"]); self.assertTrue(col.finished)
         self.assertGreater(len(col.measures), 15)
         self.assertEqual(col.feed(self._smp()), {"finished": True})
@@ -235,7 +236,7 @@ class BuildFromCaptures(unittest.TestCase):
     def test_folds_numbered_pass_into_base_label(self):
         from ward.engine.detect import fuse
         rng = np.random.default_rng(1)
-        poses = [("C/level", "centre", "", (0.0, 0.0)), ("C/level2", "light", "", (0.0, 0.0))]
+        poses = [("C/level", "centre", "", (0.0, 0.0)), ("C/level2", "centre", "", (0.0, 0.0))]
         caps = {}
         for pi in (0, 1):
             base = rng.normal(size=128); base /= np.linalg.norm(base)

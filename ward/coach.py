@@ -7,7 +7,7 @@ Design (see the design mock): the head is the ward shield (brand tie-in); it rea
 3-D turn via two depth planes — the **face** (eyes + mouth) shifts more than the **silhouette**
 behind it — plus an asymmetric yaw pivot (the near edge is anchored, the far edge recedes) and a
 pitch foreshorten. One throbbing arrow points the way, a ring fills while the pose is held, and a
-green check confirms. Lean-in/out grow/shrink the head; the light pass shows a sun.
+green check confirms. Lean-in/out grow/shrink the head.
 
 Everything here is DISPLAY space already (rule 5: `gui.to_display` applies the mirror sign exactly
 once, upstream). `yaw < 0` = the user's left; `pitch > 0` = up. Colours derive from the libadwaita
@@ -44,7 +44,7 @@ def _shield(cr, P):
 
 def arrow_flags(yaw: float, pitch: float, cue: str, dead: float = 6.0):
     """Which directional arrows to show for a demonstrated pose (None for the special cues)."""
-    if cue in ("closer", "away", "light", "centre"):
+    if cue in ("closer", "away", "centre"):
         return ()
     out = []
     if pitch > dead: out.append("up")
@@ -287,15 +287,6 @@ def draw(cr, W: int, H: int, *, yaw: float = 0.0, pitch: float = 0.0, cue: str =
             cr.set_source_rgba(*accent, 0.3 + 0.45 * gap); cr.set_line_width(max(2.0, hw * 0.035))
             cr.save(); cr.translate(cx, cy); cr.scale(rx, ry); cr.arc(0, 0, 1, 0, 2 * math.pi); cr.restore()
             cr.stroke(); cr.set_dash([])
-        elif cue == "light":                   # light tail: a small sun above the head
-            lx, ly = U(0, -118); lr = hw * 0.26
-            cr.set_source_rgba(*accent, 0.9); cr.set_line_width(max(3.0, hw * 0.08))
-            cr.arc(lx, ly, lr, 0, 2 * math.pi); cr.stroke()
-            for j in range(8):
-                a = j * math.pi / 4 + t * 0.6
-                cr.move_to(lx + math.cos(a) * lr * 1.5, ly + math.sin(a) * lr * 1.5)
-                cr.line_to(lx + math.cos(a) * lr * 2.1, ly + math.sin(a) * lr * 2.1)
-            cr.set_line_width(max(2.0, hw * 0.06)); cr.stroke()
     elif not ok:
         for d in arrow_flags(yaw, pitch, cue):
             _tri({"up": 0, "down": 0, "left": -106, "right": 106}[d],
@@ -309,15 +300,6 @@ def draw(cr, W: int, H: int, *, yaw: float = 0.0, pitch: float = 0.0, cue: str =
                 cr.set_line_cap(cairo.LINE_CAP_ROUND); cr.set_line_join(cairo.LINE_JOIN_ROUND)
                 cr.move_to(*U(bx, -14 + sign * 0)); cr.line_to(*U(tipx, 0)); cr.line_to(*U(bx, 14))
                 cr.stroke()
-        elif cue == "light":                   # a small sun above the head
-            lx, ly = U(0, -118); lr = hw * 0.26
-            cr.set_source_rgba(*accent, 0.9); cr.set_line_width(max(3.0, hw * 0.08))
-            cr.arc(lx, ly, lr, 0, 2 * math.pi); cr.stroke()
-            for j in range(8):
-                a = j * math.pi / 4 + t * 0.6
-                cr.move_to(lx + math.cos(a) * lr * 1.5, ly + math.sin(a) * lr * 1.5)
-                cr.line_to(lx + math.cos(a) * lr * 2.1, ly + math.sin(a) * lr * 2.1)
-            cr.set_line_width(max(2.0, hw * 0.06)); cr.stroke()
 
     # confirm check, nudged into the ring's clear margin off the shoulder (rides with the slid head + bob)
     if ok:

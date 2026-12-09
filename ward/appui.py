@@ -117,7 +117,7 @@ class Preview(Gtk.Overlay):
         self.state = "track"       # track | sampled | dark | none
         self._sampled_t = 0.0
         self.accent = (0.21, 0.52, 0.89)
-        self.cue = None            # None | "centre" "down" "left" "right" "closer" "away" "tilt" "light"
+        self.cue = None            # None | "centre" "down" "left" "right" "closer" "away" "tilt"
         self.cue_ok = False
         self.cue_progress = 0.0
         self.cue_pose = None       # (yaw, pitch) display space, live head angle
@@ -1310,7 +1310,7 @@ class CalibrateWindow(_Shell):
 
     CUE_WORD = {"centre": "Look at the centre", "up": "Look up", "down": "Look down", "away": "Lean back",
                 "closer": "Lean in", "tilt": "Tilt your head", "left": "Turn left",
-                "right": "Turn right", "light": "Change the light",
+                "right": "Turn right",
                 "upleft": "Up and left", "upright": "Up and right",
                 "downleft": "Down and left", "downright": "Down and right"}
 
@@ -1480,7 +1480,7 @@ class CalibrateWindow(_Shell):
             # depth (lean) passes: feed the coach the LIVE face-width ratio so the shield mirrors the
             # user's distance. Baseline = median width from the ordinary directional poses.
             box = s.get("box"); box_w = box[2] if box else None
-            if box_w and cue not in ("closer", "away", "light") and len(self._w_samples) < 80:
+            if box_w and cue not in ("closer", "away") and len(self._w_samples) < 80:
                 self._w_samples.append(box_w)
             base_w = sorted(self._w_samples)[len(self._w_samples) // 2] if self._w_samples else None
             lean_scale = (box_w / base_w) if (cue in ("closer", "away") and base_w and box_w) else None
