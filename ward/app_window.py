@@ -201,6 +201,7 @@ class App(Adw.Application):
         header.pack_end(self.console_btn)
         root.append(header)
         self.stack = Gtk.Stack(); self.stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
+        self.stack.set_transition_duration(200)   # tuned, consistent page crossfades
         side = Gtk.StackSidebar(); side.set_stack(self.stack); side.set_size_request(180, -1); self.side = side
         body = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
         body.append(side)
@@ -325,6 +326,26 @@ class App(Adw.Application):
             self.cam = cw
         return self.cam
 
+    def _go(self, name, ttype=Gtk.StackTransitionType.CROSSFADE):
+        """Switch page with a directional transition (restored to the default crossfade after): drilling
+        into the camera slides left, going back slides right — so navigation has a sense of place."""
+        self.stack.set_transition_type(ttype)
+        self.stack.set_visible_child_name(name)
+        self.stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
+
+    def _coach_fade_in(self):
+        """A soft opacity ramp so the coach settles in instead of appearing hard (reduce-motion safe:
+        Adw.TimedAnimation snaps to the end value when gtk-enable-animations is off)."""
+        try:
+            self.cam.coach.set_opacity(0.0)
+            tgt = Adw.PropertyAnimationTarget.new(self.cam.coach, "opacity")
+            anim = Adw.TimedAnimation.new(self.cam.coach, 0.0, 1.0, 260, tgt)
+            anim.set_easing(Adw.Easing.EASE_OUT_CUBIC)
+            self.cam._fade = anim          # keep a ref so it isn't GC'd mid-animation
+            anim.play()
+        except Exception:
+            self.cam.coach.set_opacity(1.0)
+
     def camera_session(self, argv):
         """Run `ward enroll|calibrate --stream-ui` with administrator rights and draw its
         window here: snapshots arrive on stdout, the buttons go back as key lines on stdin,
@@ -339,9 +360,11 @@ class App(Adw.Application):
                                  (f"Add “{cond}”" if cond else "Register") + (f" · {who}" if who else ""))
         cw._phase = None; cw._pending = False
         cw._apply({"phase": "intro", "manual_start": False, "intro_text": "Approve the administrator prompt to start the camera"})
-        appui._set_pill(cw.pill_over, "Waiting for authorisation…", "")
+        appui._set_pill(cw.pill_over, "Waiting for you to approve…", "")
         self._back_page = self.stack.get_visible_child_name() or "people"
-        self.stack.set_visible_child_name("camera"); self.side.set_sensitive(False)
+        self._go("camera", Gtk.StackTransitionType.SLIDE_LEFT)   # drill-in slides left
+        self._coach_fade_in()                                    # the shield settles in, not a hard pop
+        self.side.set_sensitive(False)
         self.console.write(f"$ {'🔑 ' if not ROOT else ''}ward {' '.join(argv)}\n")
         appui._set_pill(self.console.state, "running", "accent")
         try:
@@ -379,7 +402,7 @@ class App(Adw.Application):
         proc = getattr(self, "cam_proc", None)
         if proc is None:
             if k in ("esc", "enter"):
-                self.stack.set_visible_child_name(getattr(self, "_back_page", "people"))
+                self._go(getattr(self, "_back_page", "people"), Gtk.StackTransitionType.SLIDE_RIGHT)
             return
         try:
             proc.stdin.write(k + "\n"); proc.stdin.flush()
@@ -404,12 +427,12 @@ class App(Adw.Application):
         then = getattr(self, "_cam_then", None)
         if then is not None:                      # a wizard step drove the camera: go back to it and report
             self._cam_then = None
-            self.stack.set_visible_child_name(getattr(self, "_back_page", "setup"))
+            self._go(getattr(self, "_back_page", "setup"), Gtk.StackTransitionType.SLIDE_RIGHT)
             self.refresh(people=True)
             then(rc)
             return False
         if rc == 0 or not seen:
-            self.stack.set_visible_child_name(getattr(self, "_back_page", "people"))
+            self._go(getattr(self, "_back_page", "people"), Gtk.StackTransitionType.SLIDE_RIGHT)
         else:                                     # it failed with the window up: keep the card, offer the way back
             self.console_btn.set_active(True)
             self.cam.btn_next.set_label("Back"); self.cam.btn_cancel.set_visible(False)

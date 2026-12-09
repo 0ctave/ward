@@ -343,7 +343,6 @@ class CoachView(Gtk.DrawingArea):
         self.dark = True
         self.yaw = self.pitch = 0.0                   # the DISPLAYED angle (eased toward the target)
         self._tyaw = self._tpitch = 0.0              # the target angle the next pose asks for
-        self._vyaw = self._vpitch = 0.0              # spring velocity → a small snap into place
         self.cue = "centre"
         self.progress = 0.0
         self.ok = False
