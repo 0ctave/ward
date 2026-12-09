@@ -12,7 +12,7 @@ import numpy as np
 from . import brightness, calibration, config, emitter as emitmod, policy as polmod, replay as replaymod, store as storemod
 from .capture import Capture, CaptureError, Frame
 from .detect import Box, Models, fuse
-from .liveness import Result, Vote, antispoof_cnn, cross_spectrum, motion, shadow
+from .liveness import Result, Vote, active_ir, antispoof_cnn, cross_spectrum, motion, shadow
 from .quality import BLOWN_P95, MIN_FACE_PX, Quality, measure
 
 
@@ -111,6 +111,7 @@ class Engine:
         self._cap = None
         self._emitter = None
         self._shadow_done = None
+        self._active_ir_done = None
 
     def say(self, msg: str) -> None:
         if self.verbose:
@@ -225,6 +226,7 @@ class Engine:
             return fail("camera", "; ".join(notes) or "no camera matches the enrolled spectra")
         primary = "ir" if "ir" in devices else "rgb"
         self._shadow_done = None
+        self._active_ir_done = None
         self._shadow_retries = 0
         self._reposition_said = False
         self._recorder = None
@@ -736,6 +738,46 @@ class Engine:
         self.say(f"shadow test: {self._shadow_done}({self._shadow_done.reason})")
         return self._shadow_done
 
+    @staticmethod
+    def _active_ir_enabled(live: dict) -> bool:
+        """Opt-in (default off): the active-IR challenge costs ~1 IR frame per step and drives the
+        LEDs, so it is enabled only when asked AND the toggle is fast enough (same bench gate as shadow)."""
+        if not live.get("active_ir", False):
+            return False
+        ms = int(live.get("shadow_toggle_ms", -1))
+        return 0 <= ms <= emitmod.SHADOW_MAX_LATENCY_MS
+
+    def _active_ir_vote(self, li) -> Vote:
+        """Random multi-frame emitter-modulation challenge (liveness/active_ir.py), cached per attempt
+        like the shadow test. A random ON/OFF pattern a replay cannot predict; a live face's IR
+        brightness tracks it."""
+        if self._active_ir_done is not None:
+            return self._active_ir_done
+        import random
+        from .liveness import ABSTAIN
+        em, cap = getattr(self, "_emitter", None), getattr(self, "_cap", None)
+        if em is None or not em.available or cap is None or li is None or li.box is None:
+            self._active_ir_done = ABSTAIN(active_ir.NAME, (em.error if em is not None and em.error else "challenge unavailable"))
+            return self._active_ir_done
+        steps = max(active_ir.MIN_STEPS, int(self.cfg["liveness"].get("active_ir_steps", 6) or 6))
+        while True:                                   # a random two-sided pattern a replay cannot pre-empt
+            pattern = [random.random() < 0.5 for _ in range(steps)]
+            if sum(pattern) >= active_ir.MIN_PER_STATE and steps - sum(pattern) >= active_ir.MIN_PER_STATE:
+                break
+        def read_gray():
+            fr = cap.read_one("ir", flush=1)
+            return None if fr is None else fr.gray
+        ms = int(self.cfg["liveness"].get("shadow_toggle_ms", 100) or 100)
+        settle = max(1, -(-ms // 33))
+        try:
+            grays = emitmod.modulation_sequence(em, read_gray, pattern, settle_frames=settle)
+        except Exception as e:
+            grays = None
+            em.error = str(e)
+        self._active_ir_done = active_ir.verdict(pattern, grays or [], li.box)
+        self.say(f"active-IR challenge: {self._active_ir_done}({self._active_ir_done.reason})")
+        return self._active_ir_done
+
     def _liveness(self, st, obs, devices, live) -> list[Vote]:
         votes: list[Vote] = []
         ir = obs.get("ir", []); rgb = obs.get("rgb", [])
@@ -749,6 +791,8 @@ class Engine:
             votes.append(antispoof_cnn.vote_frames([(o.frame.rgb, o.box, o.dark) for o in rgb[-antispoof_cnn.MAX_FRAMES:]]))
         if self._shadow_enabled(live) and "ir" in devices:
             votes.append(self._shadow_vote(li))
+        if self._active_ir_enabled(live) and "ir" in devices:
+            votes.append(self._active_ir_vote(li))
         if live["motion"]:
             seq = [o for o in (ir if ir else rgb) if o.box is not None]
             if len(seq) >= 2:

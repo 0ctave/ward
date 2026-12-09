@@ -31,6 +31,7 @@ DEFAULTS: dict[str, dict[str, Any]] = {
     "liveness": {
         "required_votes": 2, "cross_spectrum": True, "antispoof_cnn": True,
         "shadow_test": "auto", "shadow_toggle_ms": -1, "motion": True, "motion_challenge": False,
+        "active_ir": False, "active_ir_steps": 6,
         "require_liveness_when_available": True,
     },
     "timing": {"settle_ms": 0, "window_ms": 2500, "hard_timeout_ms": 4000},
