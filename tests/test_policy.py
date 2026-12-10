@@ -149,5 +149,82 @@ class Identities(unittest.TestCase):
         self.assertTrue(out.accepted)
 
 
+class DecisionFunctionsTests(unittest.TestCase):
+    """The pure decision functions extracted from Engine._decide (policy.recognised_gate / recognise /
+    accept / decide_from_signals) — the single source of truth the engine AND the lab both call."""
+
+    def _knobs(self, **over):
+        k = {"certainty": 0.40, "rgb_certainty": 0.38, "whitened": False, "hard_cap": 0.55,
+             "require_rgb_match": False, "rgb_when_bright": False, "required_votes": 1,
+             "need_strong_voter": False, "require_liveness_when_available": False,
+             "accept_strong_when_saturated": False}
+        k.update(over)
+        return k
+
+    def test_recognised_gate_raw_whitened_and_cap(self):
+        from ward.engine.liveness import PASS  # noqa: F401 (import presence check)
+        self.assertEqual(policy.recognised_gate(0.30, 0.40, False, 0.55, None, None), (True, (None, None)))
+        self.assertEqual(policy.recognised_gate(0.50, 0.40, False, 0.55, None, None), (False, (None, None)))
+        self.assertEqual(policy.recognised_gate(None, 0.40, False, 0.55, None, None), (False, (None, None)))
+        # whitened path: raw over the gate but within hard_cap, whitened distance under its threshold
+        self.assertEqual(policy.recognised_gate(0.48, 0.40, True, 0.55, 0.20, 0.30), (True, (0.20, 0.30)))
+        self.assertEqual(policy.recognised_gate(0.48, 0.40, True, 0.55, 0.40, 0.30), (False, (0.40, 0.30)))
+        self.assertEqual(policy.recognised_gate(0.60, 0.40, True, 0.55, 0.20, 0.30), (False, (None, None)))  # over cap
+
+    def test_recognise_rgb_must_agree(self):
+        d = {"ir": 0.30, "rgb": 0.60}   # IR recognised, RGB not
+        # convenience: IR alone carries
+        ok, _ = policy.recognise(self._knobs(), "ir", {"ir": 1, "rgb": 1}, d, {}, {}, True)
+        self.assertTrue(ok)
+        # balanced: rgb_when_bright + rgb sees well + rgb present → RGB must agree → rejected
+        ok, _ = policy.recognise(self._knobs(rgb_when_bright=True), "ir", {"ir": 1, "rgb": 1}, d, {}, {}, True)
+        self.assertFalse(ok)
+        # ...but if RGB does not see well, the second factor is not required
+        ok, _ = policy.recognise(self._knobs(rgb_when_bright=True), "ir", {"ir": 1, "rgb": 1}, d, {}, {}, False)
+        self.assertTrue(ok)
+        # strict: require_rgb_match always demands agreement
+        ok, _ = policy.recognise(self._knobs(require_rgb_match=True), "ir", {"ir": 1, "rgb": 1}, d, {}, {}, False)
+        self.assertFalse(ok)
+
+    def test_accept_fail_rejects_and_carve_out(self):
+        from ward.engine.liveness import ABSTAIN, FAIL, PASS
+        d = {"ir": 0.20, "rgb": 0.30}
+        # a FAIL always rejects
+        ok, carve = policy.accept(self._knobs(), "ir", {"ir": 1}, d, [FAIL("cross", "x")], False)
+        self.assertFalse(ok); self.assertFalse(carve)
+        # a PASS accepts
+        ok, _ = policy.accept(self._knobs(), "ir", {"ir": 1}, d, [PASS("cross", "x")], False)
+        self.assertTrue(ok)
+        # near-gate privileged accept carried by motion while an anti-spoof voter ran but did NOT pass
+        # is blocked (P4); the same votes on a non-privileged service are NOT near-gate, so they pass
+        near = {"ir": 0.39}   # within STRONG_MARGIN (0.03) of gate 0.40
+        carried = [PASS("motion", "m"), ABSTAIN("cross", "still")]
+        ok, _ = policy.accept(self._knobs(), "ir", {"ir": 1}, near, carried, True)
+        self.assertFalse(ok)
+        ok, _ = policy.accept(self._knobs(), "ir", {"ir": 1}, near, carried, False)
+        self.assertTrue(ok)
+        # opt-in saturation carve-out: deep match, shadow abstained on a blown face, no PASS/FAIL
+        votes = [ABSTAIN("shadow", "face saturated (43% clipped) — shadow signal unreliable")]
+        ok, carve = policy.accept(self._knobs(certainty=0.33, accept_strong_when_saturated=True,
+                                              require_liveness_when_available=True),
+                                  "ir", {"ir": 1}, {"ir": 0.25}, votes, False)
+        self.assertTrue(ok); self.assertTrue(carve)
+        # without the opt-in, the same blown-face abstain rejects (liveness required, nothing passed)
+        ok, carve = policy.accept(self._knobs(certainty=0.33, require_liveness_when_available=True),
+                                  "ir", {"ir": 1}, {"ir": 0.25}, votes, False)
+        self.assertFalse(ok); self.assertFalse(carve)
+
+    def test_decide_from_signals_end_to_end(self):
+        from ward.engine.liveness import PASS
+        d = {"ir": 0.30, "rgb": 0.60}
+        recog, ok, carve = policy.decide_from_signals(self._knobs(), "ir", {"ir": 1, "rgb": 1}, d, {}, {},
+                                                      [PASS("cross", "x")], True, False)
+        self.assertTrue(recog); self.assertTrue(ok); self.assertFalse(carve)
+        # not recognised → no decision, votes irrelevant
+        recog, ok, _ = policy.decide_from_signals(self._knobs(), "ir", {"ir": 1}, {"ir": 0.60}, {}, {},
+                                                  [PASS("cross", "x")], False, False)
+        self.assertFalse(recog); self.assertFalse(ok)
+
+
 if __name__ == "__main__":
     unittest.main()

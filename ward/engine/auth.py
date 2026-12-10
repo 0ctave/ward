@@ -89,15 +89,10 @@ def log(outcome: Outcome) -> None:
         pass
 
 
-# A recognition distance within this of the deciding gate is "marginal": close enough to the edge
-# that a STRONG liveness voter (shadow/cnn), not motion alone, should back the accept. Derived from
-# the attempt log, where motion-only carried 14% of accepts, many at ir > gate-0.03 (P4).
-STRONG_MARGIN = 0.03
-# A match this far INSIDE the deciding gate is "strong" — deep enough that the opt-in saturation
-# carve-out (liveness.accept_strong_when_saturated) will accept it even when IR saturation forced the
-# shadow voter to abstain. Must exceed STRONG_MARGIN so a near-gate match never qualifies. From the
-# attempt log, genuine post-reenroll IR distances median 0.27, p95 0.33 against a 0.33 gate.
-SAT_STRONG_MARGIN = 0.05
+# The marginal-match (STRONG_MARGIN) and strong-match (SAT_STRONG_MARGIN) bands now live in polmod
+# alongside the decision functions that use them; re-exported here for any older reference.
+STRONG_MARGIN = polmod.STRONG_MARGIN
+SAT_STRONG_MARGIN = polmod.SAT_STRONG_MARGIN
 
 # behaviour.record_dir saves each attempt's frame sets for offline replay/analysis, self-capped here.
 RECORD_CAP = 10
@@ -614,17 +609,14 @@ class Engine:
     def _recognised(self, st, fused: np.ndarray | None, spectrum: str, raw: float | None, gate: float, rec: dict) -> tuple[bool, tuple]:
         """Raw gate, or — if the store has whitening for this spectrum — the whitened gate under a hard
         raw cap. The whitened path extends acceptance only along directions this user's own face is
-        known to vary in (pose, expression, lighting), never along identity directions (§6.5a)."""
+        known to vary in (pose, expression, lighting), never along identity directions (§6.5a). The
+        gate math lives in polmod.recognised_gate (shared with the lab); this fetches the store's
+        whitened distance lazily, only when whitening is in play."""
         if raw is None or fused is None:
             return False, (None, None)
-        if raw <= gate:
-            return True, st.wdist(fused, spectrum) if rec.get("whitened", False) else (None, None)
-        if rec.get("whitened", False) and raw <= rec.get("hard_cap", 0.55):
-            wd, thr = st.wdist(fused, spectrum)
-            if wd is not None and wd <= thr:
-                return True, (wd, thr)
-            return False, (wd, thr)
-        return False, (None, None)
+        whitened = rec.get("whitened", False)
+        wd, thr = st.wdist(fused, spectrum) if whitened else (None, None)
+        return polmod.recognised_gate(raw, gate, whitened, rec.get("hard_cap", 0.55), wd, thr)
 
     @staticmethod
     def _light_note(cap) -> str:
@@ -641,78 +633,23 @@ class Engine:
         spectra = getattr(cap, "spectra", None)
         return devices if spectra is None else {s: p for s, p in devices.items() if s in spectra}
 
+    # The decision math below lives in polmod (shared with the lab so both decide identically);
+    # these thin wrappers preserve the Engine._* call sites and their direct tests.
     @staticmethod
     def _low_confidence(primary, devices, deciding, deciding_gate, privileged) -> bool:
-        """P4: is this a LOW-CONFIDENCE accept — one whose recognition we should not let motion alone
-        carry? A FLIP to RGB (an IR device is present but its face went dark; the flip drops the
-        RGB-agreement second factor, auth §DESIGN 10) ALWAYS counts. A NEAR-GATE match (within
-        STRONG_MARGIN of the gate) counts only on PRIVILEGED services (sudo/polkit) — the convenience
-        unlock/login path keeps accepting a motion-carried near-gate match, so a marginal night unlock
-        there is not regressed. A plain RGB-only machine (no IR device) is NOT a flip."""
-        if primary == "rgb" and "ir" in devices:
-            return True
-        if not privileged:
-            return False
-        return deciding is not None and deciding > deciding_gate - STRONG_MARGIN
+        return polmod.low_confidence(primary, devices, deciding, deciding_gate, privileged)
 
     @staticmethod
     def _spoof_backed(votes, low_confidence) -> bool:
-        """P4: a low-confidence accept (see _low_confidence) must be carried by a real anti-spoof
-        voter — a SPOOF_VOTERS (cross/shadow/cnn) PASS — not by `motion` alone. Returns False (→ fall
-        to the password) only when the accept is low-confidence AND an anti-spoof voter actually ran
-        but none PASSED. Note SPOOF_VOTERS includes `cross`, the primary night-unlock liveness, so a
-        legitimate cross-carried marginal IR/dim unlock is NOT regressed; only motion-only (or
-        no-anti-spoof) marginal accepts are blocked. If no anti-spoof voter is wired at all (a
-        motion-only profile) nothing is required — fail-open stays intact.
-
-        From the attempt log: motion-only carried 14% of accepts, many at a near-gate distance, and
-        the RGB-primary flip (though only ~1% of accepts) skips the second factor on the weakest gate."""
-        if not low_confidence:
-            return True
-        present = any(v.voter in polmod.SPOOF_VOTERS for v in votes)
-        passed = any(v.result == Result.PASS and v.voter in polmod.SPOOF_VOTERS for v in votes)
-        return passed or not present
+        return polmod.spoof_backed(votes, low_confidence)
 
     @staticmethod
     def _saturated_strong_match(votes, deciding, deciding_gate) -> bool:
-        """Opt-in carve-out (liveness.accept_strong_when_saturated): on a fixed-emitter / no-exposure
-        module the IR face saturates at close range and the shadow voter ABSTAINS (a clipped face has
-        no headroom to read self-shadowing), zeroing the liveness vote and rejecting a genuine user.
-        Returns True only when ALL hold: the match is WELL inside the gate (<= gate - SAT_STRONG_MARGIN,
-        beyond the near-gate band), NO voter FAILed, NO voter PASSed, and the shadow voter's abstention
-        was specifically due to saturation. Never bypasses a FAIL, a PASS-less non-saturation hold, or a
-        near-gate match. Security trade-off: weaker anti-spoof on still, saturated IR frames."""
-        if deciding is None or deciding > deciding_gate - SAT_STRONG_MARGIN:
-            return False
-        if any(v.result in (Result.FAIL, Result.PASS) for v in votes):
-            return False
-        return any(v.voter == shadow.NAME and v.result == Result.ABSTAIN
-                   and "saturat" in v.reason.lower() for v in votes)
+        return polmod.saturated_strong_match(votes, deciding, deciding_gate)
 
     @staticmethod
     def _accept_votes(votes, required_votes, need_strong, require_when_available) -> bool:
-        """The liveness vote decision (§7), the security-critical core of _decide: given the voters'
-        votes, does liveness allow the accept? A FAIL always rejects; strict needs a STRONG_VOTERS PASS;
-        with nothing enabled recognition alone carries; otherwise enough PASSes, or one PASS when the
-        rest abstain (degraded profile), or — when nothing passed — only if liveness is not required."""
-        n_pass = sum(v.result == Result.PASS for v in votes)
-        n_fail = sum(v.result == Result.FAIL for v in votes)
-        enabled = len(votes)
-        required = min(required_votes, enabled)
-        strong = any(v.result == Result.PASS and v.voter in polmod.STRONG_VOTERS for v in votes)
-        if n_fail:
-            ok = False
-        elif need_strong and not strong:
-            ok = False           # strict: a shadow-test or CNN PASS is mandatory
-        elif enabled == 0:
-            ok = True
-        elif n_pass >= required:
-            ok = True
-        elif n_pass >= 1:
-            ok = True            # everything else abstained (degraded profile)
-        else:
-            ok = not require_when_available
-        return ok
+        return polmod.accept_votes(votes, required_votes, need_strong, require_when_available)
 
     def _decide(self, st, obs, primary, devices, rec, live):
         """None = not enough evidence yet; else (accepted, votes, dists)."""
@@ -723,37 +660,49 @@ class Engine:
         fused = {s: self._fused(obs[s], rec["fusion_frames"], samples[s]) for s in obs}
         self._last_samples = samples
         self._last_who = st.nearest(fused[primary], primary)[1] if fused.get(primary) is not None else None
-        rec_ir, w_ir = self._recognised(st, fused.get("ir"), "ir", dists.get("ir"), rec["certainty"], rec)
-        rec_rgb, w_rgb = self._recognised(st, fused.get("rgb"), "rgb", dists.get("rgb"), rec["rgb_certainty"], rec)
+        # Store-dependent step: fetch the whitened distance/threshold per spectrum (for _last_w and
+        # the shared gate). The pure gate + decision then live in polmod (shared with the lab).
+        _rec_ir, w_ir = self._recognised(st, fused.get("ir"), "ir", dists.get("ir"), rec["certainty"], rec)
+        _rec_rgb, w_rgb = self._recognised(st, fused.get("rgb"), "rgb", dists.get("rgb"), rec["rgb_certainty"], rec)
         self._last_w = {sp: w for sp, w in (("ir", w_ir), ("rgb", w_rgb)) if w[0] is not None}
         self._last_fused = fused
-        recognised = rec_ir if primary == "ir" else rec_rgb
         pol = getattr(self, "_policy", {}) or {}
         rgb_sees_well = any(o.light in ("ok", "bright") and o.embedding is not None for o in obs.get("rgb", [])[-3:])
-        if primary == "ir" and (rec["require_rgb_match"] or (pol.get("rgb_when_bright") and rgb_sees_well and "rgb" in devices)):
-            recognised = recognised and rec_rgb            # balanced/strict: the colour camera must agree when it can see you
+        knobs = self._decision_knobs(rec, live, pol)
+        dpair = {"ir": dists.get("ir"), "rgb": dists.get("rgb")}
+        wdists = {"ir": w_ir[0], "rgb": w_rgb[0]}
+        wthrs = {"ir": w_ir[1], "rgb": w_rgb[1]}
+        recognised, _rm = polmod.recognise(knobs, primary, devices, dpair, wdists, wthrs, rgb_sees_well)
         if not recognised:
             return None   # keep collecting; a later frame may match
 
         votes = self._liveness(st, obs, devices, live)
-        ok = self._accept_votes(votes, live["required_votes"], pol.get("need_strong_voter"),
-                                live["require_liveness_when_available"])
-        # P4: a low-confidence accept (near-gate match, or an IR→RGB flip) must be carried by a real
-        # anti-spoof voter (cross/shadow/cnn), not motion alone — see _low_confidence / _spoof_backed.
-        deciding_gate = rec["certainty"] if primary == "ir" else rec["rgb_certainty"]
-        low = self._low_confidence(primary, devices, dists.get(primary), deciding_gate, getattr(self, "_privileged", False))
-        if ok and not self._spoof_backed(votes, low):
-            ok = False
-        # Opt-in saturation carve-out (liveness.accept_strong_when_saturated, default off): recover a
-        # deeply-recognised genuine unlock that IR saturation would otherwise reject (see below).
-        if not ok and live.get("accept_strong_when_saturated") \
-                and self._saturated_strong_match(votes, dists.get(primary), deciding_gate):
-            ok = True
+        # The liveness + confidence decision, incl. the P4 anti-spoof backing of a low-confidence
+        # accept and the opt-in saturation carve-out — all in polmod.accept (shared with the lab).
+        ok, carve = polmod.accept(knobs, primary, devices, dpair, votes, getattr(self, "_privileged", False))
+        if carve:
+            deciding_gate = rec["certainty"] if primary == "ir" else rec["rgb_certainty"]
             self.say(f"saturation carve-out: {primary}={dists.get(primary):.2f} ≪ gate {deciding_gate:.2f} "
                      "and shadow abstained on a blown face — accepting (opt-in)")
         self.say("recognised " + " ".join(f"{k}={v:.2f}" for k, v in dists.items() if v is not None)
                  + " votes=" + ",".join(f"{v}({v.reason})" for v in votes) + f" → {'ACCEPT' if ok else 'hold'}")
         return ok, votes, dists
+
+    @staticmethod
+    def _decision_knobs(rec: dict, live: dict, pol: dict) -> dict:
+        """The per-attempt knobs polmod.recognise/accept need, gathered from this attempt's resolved
+        recognition (rec)/liveness (live) config and the active preset (pol = self._policy). rec's
+        gates and whitened/require_rgb_match are already preset-folded in authenticate()."""
+        return {
+            "certainty": rec["certainty"], "rgb_certainty": rec["rgb_certainty"],
+            "whitened": rec.get("whitened", False), "hard_cap": rec.get("hard_cap", 0.55),
+            "require_rgb_match": rec.get("require_rgb_match", False),
+            "rgb_when_bright": pol.get("rgb_when_bright"),
+            "required_votes": live["required_votes"],
+            "need_strong_voter": pol.get("need_strong_voter"),
+            "require_liveness_when_available": live["require_liveness_when_available"],
+            "accept_strong_when_saturated": live.get("accept_strong_when_saturated"),
+        }
 
     @staticmethod
     def _shadow_enabled(live: dict) -> bool:
