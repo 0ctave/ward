@@ -69,6 +69,7 @@ class Sample:
     kind: str = "genuine"                            # genuine | impostor | spoof (for FRR/FAR)
     rgb_sees_well: bool = False                      # the colour camera saw the face well
     timings: dict = field(default_factory=dict)      # per-stage latency ms: capture/observe/recognise/liveness/pose
+    recognised: dict = field(default_factory=dict)   # spectrum -> recognised? (balanced gate) for IR/RGB agreement
 
     def row(self) -> dict:
         r = {"time": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(self.t)), "subject": self.subject,
@@ -120,6 +121,8 @@ class LiveEvaluator:
         self.recorder = None                       # replay.Recorder when --record-frames is on
         self.fps = 0.0
         self._fps_t, self._fps_n = time.monotonic(), 0
+        self.n_steps = 0          # total frame-sets processed and how many carried a face (for face_fraction)
+        self.n_face = 0
 
     # -- lifecycle ------------------------------------------------------------
     def open(self) -> None:
@@ -195,6 +198,7 @@ class LiveEvaluator:
             prev = next((o.box for o in reversed(self.obs[s]) if o.box is not None), None)
             self.obs[s].append(self.engine._observe(fr, s, cams, rec, prev, self.cap))
         self._fps_n += 1
+        self.n_steps += 1
         if time.monotonic() - self._fps_t >= 1.0:
             self.fps = self._fps_n / (time.monotonic() - self._fps_t); self._fps_n, self._fps_t = 0, time.monotonic()
 
@@ -248,6 +252,7 @@ class LiveEvaluator:
                         yaw, pitch, roll=roll, face_w=face_w, kind=self.kind, rgb_sees_well=rgb_sees_well, timings=timings)
         sample.decisions, sample.reason = self.decide(sample)
         if any(faces.values()):
+            self.n_face += 1
             self._record(sample)          # always kept in memory; CSV only when recording a named subject
         self.last = sample
         self.last_frames = fs
@@ -294,6 +299,8 @@ class LiveEvaluator:
                                                             votes, s.rgb_sees_well, privileged=False)
             results[level] = (recog, ok)
         decisions = {level: ok for level, (_recog, ok) in results.items()}
+        _out, rec_map = polmod.recognise(self._knobs("balanced"), prim, devs, dpair, wdists, wthrs, s.rgb_sees_well)
+        s.recognised = rec_map                        # per-spectrum recognition, for IR/RGB agreement insight
         recog_b, ok_b = results["balanced"]
         note = "accept" if ok_b else ("recognised · liveness hold" if recog_b else "no match")
         return decisions, f"{prim}={r:.2f} · balanced: {note}"
@@ -319,6 +326,189 @@ class LiveEvaluator:
                 row[f"{sp}_w_median"] = float(np.median(wds)) if wds else None
             out.append(row)
         return out
+
+    def face_fraction(self) -> float:
+        """Fraction of processed frame-sets that carried a usable face — a basic liveness-of-session
+        signal (a low number means the camera rarely sees you)."""
+        return (self.n_face / self.n_steps) if self.n_steps else 0.0
+
+
+# -- insight aggregators (pure; over recorded Samples — the data the lab Insights view charts) --------
+#
+# Each takes an iterable of Sample and returns plain dicts/lists, so the GUI (and tests) consume them
+# without touching the engine. They answer the four questions the lab exists to answer: reliability
+# (error rates, accept-by pose/light/distance) · spoof ceiling (FAR, spoof-pass) · responsiveness
+# (latency) · recognition quality (distance spread, IR/RGB agreement, vote mix).
+
+def _accepted(s: "Sample", preset: str) -> bool:
+    return bool(s.decisions.get(preset))
+
+
+def _facey(records) -> list:
+    return [s for s in records if any(s.faces.values())]
+
+
+def error_rates(records, presets=POLICIES) -> dict:
+    """Per preset, split by who the subject really is: FRR (genuine rejected), FAR (impostor accepted),
+    spoof-pass (spoof accepted). A rate is None when that kind has no samples."""
+    face = _facey(records)
+    by_kind = {k: [s for s in face if s.kind == k] for k in KINDS}
+    out = {}
+    for p in presets:
+        g, imp, sp = by_kind["genuine"], by_kind["impostor"], by_kind["spoof"]
+        out[p] = {
+            "frr": (sum(1 for s in g if not _accepted(s, p)) / len(g)) if g else None,
+            "far": (sum(1 for s in imp if _accepted(s, p)) / len(imp)) if imp else None,
+            "spoof_pass": (sum(1 for s in sp if _accepted(s, p)) / len(sp)) if sp else None,
+        }
+    out["n"] = {k: len(by_kind[k]) for k in KINDS}
+    return out
+
+
+def voter_rates(records) -> dict:
+    """Per liveness voter: counts of PASS / FAIL / ABSTAIN over every frame it ran on — which voters
+    actually carry, and which abstain away their vote."""
+    out: dict = {}
+    for s in records:
+        for voter, res, _ in s.votes:
+            d = out.setdefault(voter, {"PASS": 0, "FAIL": 0, "ABSTAIN": 0})
+            key = str(res).upper()
+            if key in d:
+                d[key] += 1
+    return out
+
+
+def vote_mix(records) -> dict:
+    """Distribution of the PASS-vote count per face frame: how often a frame has 0, exactly 1, or 2+
+    PASSes. The documented reality is that ~1 PASS carries most accepts."""
+    mix = {"0": 0, "1": 0, "2+": 0}
+    for s in _facey(records):
+        n = sum(1 for _, res, _ in s.votes if str(res).upper() == "PASS")
+        mix["0" if n == 0 else "1" if n == 1 else "2+"] += 1
+    return mix
+
+
+def spectrum_agreement(records) -> dict:
+    """IR vs RGB recognition over frames where both cameras saw a face: how often they agree, and how
+    often each carries alone. Surfaces an underexposed or misaligned colour camera."""
+    both = [s for s in records if s.faces.get("ir") and s.faces.get("rgb")]
+    agree = ir_only = rgb_only = neither = 0
+    for s in both:
+        i, r = bool(s.recognised.get("ir")), bool(s.recognised.get("rgb"))
+        if i and r:
+            agree += 1
+        elif i:
+            ir_only += 1
+        elif r:
+            rgb_only += 1
+        else:
+            neither += 1
+    return {"n_both_faces": len(both), "agree": agree, "ir_only": ir_only,
+            "rgb_only": rgb_only, "neither": neither}
+
+
+def distance_histogram(records, spectrum: str = "ir", bins=None) -> dict:
+    """Histogram of raw distances for a spectrum — the recognition-quality spread against the gate."""
+    if bins is None:
+        bins = [0.0, 0.10, 0.15, 0.20, 0.25, 0.30, 0.35, 0.40, 0.45, 1.0]
+    counts = [0] * (len(bins) - 1)
+    vals = [s.raw[spectrum] for s in records if s.raw.get(spectrum) is not None]
+    for v in vals:
+        for i in range(len(bins) - 1):
+            if bins[i] <= v < bins[i + 1]:
+                counts[i] += 1
+                break
+    return {"edges": bins, "counts": counts, "n": len(vals)}
+
+
+def _rate_by(records, keyfn, preset: str = "balanced") -> dict:
+    """accept-rate grouped by a bucket function; samples the keyfn maps to None are skipped."""
+    buckets: dict = {}
+    for s in _facey(records):
+        k = keyfn(s)
+        if k is None:
+            continue
+        b = buckets.setdefault(k, [0, 0])
+        b[1] += 1
+        if _accepted(s, preset):
+            b[0] += 1
+    return {k: {"accept": v[0] / v[1], "n": v[1]} for k, v in buckets.items()}
+
+
+def accept_by_light(records, spectrum: str = "ir", preset: str = "balanced") -> dict:
+    return _rate_by(records, lambda s: s.light.get(spectrum) or None, preset)
+
+
+_YAW_BANDS = (("left", -90.0, -12.0), ("centre", -12.0, 12.0), ("right", 12.0, 90.0))
+_PITCH_BANDS = (("down", -90.0, -12.0), ("level", -12.0, 12.0), ("up", 12.0, 90.0))
+
+
+def _band(v, bands):
+    if v is None:
+        return None
+    for name, lo, hi in bands:
+        if lo <= v < hi:
+            return name
+    return None
+
+
+def accept_by_pose(records, preset: str = "balanced") -> dict:
+    """accept-rate in a 3x3 yaw x pitch grid (cells like 'up/left') — where head-angle coverage is weak."""
+    grid: dict = {}
+    for s in _facey(records):
+        yb, pb = _band(s.yaw, _YAW_BANDS), _band(s.pitch, _PITCH_BANDS)
+        if yb is None or pb is None:
+            continue
+        cell = f"{pb}/{yb}"
+        b = grid.setdefault(cell, [0, 0])
+        b[1] += 1
+        if _accepted(s, preset):
+            b[0] += 1
+    return {k: {"accept": v[0] / v[1], "n": v[1]} for k, v in grid.items()}
+
+
+def accept_by_distance(records, preset: str = "balanced") -> dict:
+    """accept-rate by primary face width (px) — too-far / too-close effects."""
+    def bucket(s):
+        w = s.face_w
+        if w is None:
+            return None
+        if w < 90:
+            return "far (<90)"
+        if w < 140:
+            return "mid (90-140)"
+        if w < 200:
+            return "near (140-200)"
+        return "close (200+)"
+    return _rate_by(records, bucket, preset)
+
+
+def latency_stats(records) -> dict:
+    """Per-stage latency median / p95 / max (ms) from Sample.timings — responsiveness."""
+    out: dict = {}
+    for stage in ("capture", "observe", "recognise", "liveness", "pose"):
+        vals = sorted(s.timings[stage] for s in records if isinstance(s.timings.get(stage), (int, float)))
+        if not vals:
+            continue
+        pct = lambda p: vals[min(len(vals) - 1, int(p * len(vals)))]  # noqa: E731
+        out[stage] = {"median": pct(0.5), "p95": pct(0.95), "max": vals[-1], "n": len(vals)}
+    return out
+
+
+def insights(records) -> dict:
+    """All insight aggregates in one dict — the convenience the Insights view consumes."""
+    return {
+        "error_rates": error_rates(records),
+        "voter_rates": voter_rates(records),
+        "vote_mix": vote_mix(records),
+        "spectrum_agreement": spectrum_agreement(records),
+        "ir_hist": distance_histogram(records, "ir"),
+        "rgb_hist": distance_histogram(records, "rgb"),
+        "accept_by_light": accept_by_light(records),
+        "accept_by_pose": accept_by_pose(records),
+        "accept_by_distance": accept_by_distance(records),
+        "latency": latency_stats(records),
+    }
 
 
 def format_summary(rows: list[dict]) -> str:

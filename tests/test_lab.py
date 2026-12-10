@@ -107,3 +107,90 @@ class LivenessOutsideAuthenticate(unittest.TestCase):
         src = inspect.getsource(Engine.__init__)
         for name in ("_cap", "_emitter", "_shadow_done"):
             self.assertIn(f"self.{name} = None", src)
+
+
+def mk(*, ir=0.2, rgb=None, decisions=None, kind="genuine", yaw=0.0, pitch=0.0, face_w=140,
+       light_ir="ok", votes=(), recognised=None, timings=None, subject="me"):
+    """A Sample with the fields the insight aggregators read."""
+    faces = {"ir": ir is not None, "rgb": rgb is not None}
+    return lab.Sample(
+        0.0, subject, "ir", faces, {"ir": ir, "rgb": rgb}, {"ir": "me", "rgb": "me"},
+        {"ir": None, "rgb": None}, {"ir": None, "rgb": None}, list(votes),
+        {"ir": light_ir, "rgb": "dark"}, yaw, pitch,
+        decisions=decisions or {}, face_w=face_w, kind=kind,
+        timings=timings or {}, recognised=recognised or {})
+
+
+class AggregatorTests(unittest.TestCase):
+    """The pure insight aggregators the lab's Insights view consumes."""
+
+    def test_error_rates_by_kind(self):
+        recs = [
+            mk(kind="genuine", decisions={"balanced": True}),
+            mk(kind="genuine", decisions={"balanced": False}),   # one genuine rejected -> FRR 0.5
+            mk(kind="impostor", decisions={"balanced": True}),   # impostor accepted -> FAR 1.0
+            mk(kind="spoof", decisions={"balanced": False}),     # spoof rejected -> spoof_pass 0.0
+        ]
+        er = lab.error_rates(recs)["balanced"]
+        self.assertAlmostEqual(er["frr"], 0.5)
+        self.assertAlmostEqual(er["far"], 1.0)
+        self.assertAlmostEqual(er["spoof_pass"], 0.0)
+        self.assertEqual(lab.error_rates(recs)["n"], {"genuine": 2, "impostor": 1, "spoof": 1})
+        self.assertIsNone(lab.error_rates([mk(kind="genuine")])["balanced"]["far"])  # no impostors
+
+    def test_voter_rates_and_vote_mix(self):
+        recs = [
+            mk(votes=(("cross", "PASS", ""), ("motion", "ABSTAIN", ""))),
+            mk(votes=(("cross", "ABSTAIN", ""), ("motion", "PASS", ""), ("cnn", "PASS", ""))),
+            mk(votes=(("cross", "FAIL", ""),)),
+        ]
+        vr = lab.voter_rates(recs)
+        self.assertEqual(vr["cross"], {"PASS": 1, "FAIL": 1, "ABSTAIN": 1})
+        self.assertEqual(vr["cnn"]["PASS"], 1)
+        self.assertEqual(lab.vote_mix(recs), {"0": 1, "1": 1, "2+": 1})
+
+    def test_spectrum_agreement(self):
+        recs = [
+            mk(ir=0.2, rgb=0.2, recognised={"ir": True, "rgb": True}),
+            mk(ir=0.2, rgb=0.2, recognised={"ir": True, "rgb": False}),   # ir carries alone
+            mk(ir=0.2, rgb=None, recognised={"ir": True}),                # rgb no face -> excluded
+        ]
+        sa = lab.spectrum_agreement(recs)
+        self.assertEqual((sa["n_both_faces"], sa["agree"], sa["ir_only"]), (2, 1, 1))
+
+    def test_distance_histogram(self):
+        recs = [mk(ir=v) for v in (0.12, 0.17, 0.17, 0.9)]
+        h = lab.distance_histogram(recs, "ir")
+        self.assertEqual(h["n"], 4)
+        self.assertEqual(sum(h["counts"]), 4)
+        self.assertEqual(h["counts"][1], 1)   # 0.10-0.15 bin: 0.12
+        self.assertEqual(h["counts"][2], 2)   # 0.15-0.20 bin: two 0.17s
+
+    def test_accept_by_pose_and_light_and_distance(self):
+        recs = [
+            mk(yaw=0, pitch=0, face_w=150, light_ir="ok", decisions={"balanced": True}),
+            mk(yaw=-30, pitch=20, face_w=60, light_ir="dark", decisions={"balanced": False}),
+        ]
+        pose = lab.accept_by_pose(recs)
+        self.assertAlmostEqual(pose["level/centre"]["accept"], 1.0)
+        self.assertAlmostEqual(pose["up/left"]["accept"], 0.0)
+        self.assertAlmostEqual(lab.accept_by_light(recs)["ok"]["accept"], 1.0)
+        self.assertAlmostEqual(lab.accept_by_light(recs)["dark"]["accept"], 0.0)
+        self.assertIn("far (<90)", lab.accept_by_distance(recs))
+
+    def test_latency_stats(self):
+        recs = [mk(timings={"recognise": v, "capture": 5}) for v in (80, 90, 100, 110)]
+        ls = lab.latency_stats(recs)
+        self.assertEqual(ls["recognise"]["n"], 4)
+        self.assertEqual(ls["recognise"]["max"], 110)
+        self.assertEqual(ls["capture"]["median"], 5)
+
+    def test_face_fraction_and_insights_bundle(self):
+        ev = lab.LiveEvaluator.__new__(lab.LiveEvaluator)
+        ev.n_steps, ev.n_face = 10, 4
+        self.assertAlmostEqual(ev.face_fraction(), 0.4)
+        ev.n_steps, ev.n_face = 0, 0                     # no frames yet -> 0.0, not ZeroDivision
+        self.assertEqual(ev.face_fraction(), 0.0)
+        keys = set(lab.insights([mk(votes=(("cross", "PASS", ""),), decisions={"balanced": True})]))
+        self.assertTrue({"error_rates", "voter_rates", "vote_mix", "spectrum_agreement",
+                         "ir_hist", "latency", "accept_by_pose"} <= keys)
