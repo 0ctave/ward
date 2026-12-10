@@ -23,6 +23,10 @@ exactly what, if anything, is missing.
   phone-screen photos. A plain colour webcam also works (recognition + the anti-spoof CNN), just
   without infrared liveness and night unlock.
 - **Python 3.10–3.13 with OpenCV**, from your distro. No pip, no virtualenv.
+- **A MIPI/IPU6 webcam** (recent XPS, ThinkPad X1, Meteor/Lunar Lake laptops) that exposes no
+  `/dev/video*` capture node needs the optional, distro-packaged **libcamera** stack — see
+  [IPU6 / MIPI cameras](usage.md#ipu6--mipi-cameras-experimental). This backend is **experimental and
+  unverified on real hardware**; ordinary USB/UVC cameras don't need it.
 
 ## Install from a package repository
 
@@ -86,8 +90,9 @@ ward doctor                # run this first — it diagnoses cameras, emitter, r
 ```
 
 `install.sh` copies the package, builds the native PAM module (if `gcc` is present), installs the app
-launcher, and enables the resident engine. It **never edits your PAM config** — setup does that, and
-asks first.
+launcher, and enables the resident engine. It also offers to add you to the **`video` group** (needed
+to read `/dev/video*` — log out and back in for it to apply). It **never edits your PAM config** —
+setup does that, and asks first.
 
 ## Pick a recogniser
 
@@ -174,6 +179,8 @@ The usual ones:
 | `dlib missing`, or recognition errors on first use | install dlib (above), or `sudo ward recogniser use arcface` |
 | Works in daylight, fails in the dark | the IR emitter isn't firing: `sudo ward emitter probe` |
 | `no IR camera` but the laptop has one | it may stream as YUYV — set `cameras.ir` and `cameras.force_roles true` (doctor shows the id) |
+| No camera at all on a recent laptop | it may be a MIPI/IPU6 sensor with no `/dev/video*` node — try the experimental [libcamera backend](usage.md#ipu6--mipi-cameras-experimental) |
+| Not in the `video` group (can't open the camera) | `sudo usermod -aG video $USER`, then log out and back in (`install.sh` offers this) |
 | Face unlock never triggers | `ward pam status`; turn it on with `sudo ward pam enable` (or the app's switch). Then `sudo -k; sudo whoami` and check `ward log -n 2` — a fresh line means Ward ran. |
 | Keyring stays locked after a face login | `sudo ward keyring enable` (and `sudo ward keyring repair` if an old config disabled it) |
 | The app windows are plain text | GTK 4 + libadwaita bindings are missing — install them (above) |

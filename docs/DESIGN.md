@@ -1,6 +1,6 @@
 # Ward v0.2 — Design
 
-Status: **implementing (v0.2.x)** · updated 2026-08-29 · supersedes the Howdy-wrapper scope of v0.1
+Status: **shipping (v0.13.0)** · updated 2026-12-10 · kept in sync with the code · supersedes the Howdy-wrapper scope of v0.1
 
 ## 1. Goal
 
@@ -54,7 +54,7 @@ Generality rules (`cameras.py`, all unit-tested on synthetic device lists):
 - **PCI / platform sensors** (MIPI cameras): `pci:<address>:<node name>` / `platform:<name>:<node name>` from sysfs.
 - **IR role:** greyscale-only formats (GREY/Y8/Y10/Y12/Y16), or a greyscale format without MJPG, or a device name containing IR/infrared/depth. Modules that stream IR as YUYV: `cameras.force_roles = true` trusts the configured assignment.
 - **Pair selection:** the RGB sensor on the *same physical module* as the IR sensor beats an external webcam of higher resolution.
-- **Unusable nodes** are reported, not hidden: no permission (`video` group), and PCI/platform sensors that expose no V4L2 capture format (IPU6/rkisp behind a media controller — need libcamera/PipeWire, unsupported for now). Metadata nodes are filtered silently.
+- **Unusable nodes** are reported, not hidden: no permission (`video` group — `install.sh` now offers to add you to it), and PCI/platform sensors that expose no V4L2 capture format (IPU6/rkisp behind a media controller — need libcamera/PipeWire; an **experimental** libcamera backend now handles these, §6.2a). Metadata nodes are filtered silently.
 - **Capture:** MJPG is requested on colour cameras (YUYV falls to 5–10 fps above VGA on USB 2); any resolution and aspect ratio is accepted downstream.
 
 Cross-spectrum calibration (profile A): the two lenses are a fixed few millimetres apart. During enrollment the engine records the mean offset and scale between the IR and RGB face boxes (`calib.dx, dy, s`). At auth time boxes must agree within a tolerance after applying the calibration (§7.1).
@@ -77,7 +77,8 @@ per-camera exposure capabilities. The engine sets OpenCV's thread count from it.
    exposure (V4L2 via OpenCV: `AUTO_EXPOSURE`, `EXPOSURE`, `GAIN`) and put back on auto.
    When the face leaves the target band and auto-exposure cannot fix it, Ward takes over
    with bounded proportional steps (≤ 1.6× per step, ≤ 4 steps/s) and restores the original
-   settings on close. Cameras that run auto-exposure in firmware and expose no controls (the
+   settings on close. A camera that exposes `GAIN` but no manual exposure is steered on gain
+   instead. Cameras that run auto-exposure in firmware and expose no controls (the
    reference IR module) are left alone. Reference laptop: IR = firmware auto only, RGB =
    manual control available.
 3. *Normalise in software* what is still dim or blown out: CLAHE, plus a gamma lift for dark
@@ -186,7 +187,7 @@ Budget on a Ryzen 6600HS (no AVX dlib build): **typical accept in 250–450 ms**
 
 ### 6.1 Preconditions (≈ 5 ms)
 - Refuse if `abort_if_ssh` and `SSH_CONNECTION` is set; refuse if the user has no models. Exit non-zero → PAM continues to the password. No log spam for these.
-- Open cameras from config; if a device is missing, degrade to the available profile (§3). Refuse devices whose driver is a loopback (`v4l2loopback`, `vivid`).
+- Open cameras from config; if a device is missing, degrade to the available profile (§3). If the IR (primary) camera cannot be opened — busy in a video call, or gone — the attempt carries on the RGB camera alone (fail soft) rather than failing outright. Refuse devices whose driver is a loopback (`v4l2loopback`, `vivid`).
 
 ### 6.2 Settle, then capture window (≤ 1200 + 2000 ms)
 Laptop IR cameras run auto-exposure in firmware with no manual control and start each session over- or under-exposed; the face is undetectable until it converges (~1–2 s measured). The engine reads frames until the primary camera's brightness is stable for 4 frames (max `settle_ms`), and only then starts the window. dlib models are loaded before the camera opens so that cost overlaps nothing. Both cameras are read in lock-step (20 pairs/s measured); the window ends early on success.
@@ -197,7 +198,45 @@ Laptop IR cameras run auto-exposure in firmware with no manual control and start
 
 **Dark-room camera rule and watchdog (2026-10-22).** On a Windows-Hello module (RGB and IR as interfaces of one USB device), **opening the RGB camera in a dark room starves the IR stream**: the IR node keeps delivering a flat pedestal frame (mean ≈ 24, std 0.3–0.7 against ≥ 9 for a live frame), the LED goes out, and closing RGB does not revive it — IR has to be reopened (≈ 1.4 s). Every night-time no-match in the log had both cameras open. Two layers fix it. (1) `engine/ambient.py` reads the laptop's ambient light sensor over iio (≈ 36–99 lux lit, 0 dark on the reference machine; a node without a scale is ignored, `WARD_LUX` overrides for tests) and, below `DARK_LUX` = 5 lux and only when both nodes are one USB device, opens **IR only**; the attempt logs `ir-only (dark)`. In the dark RGB sees nothing anyway, so nothing is lost. (2) Where there is no sensor, `Capture._watch` drops RGB (`_release`) and reopens IR after `STARVED_FRAMES` = 6 flat IR frames (std < 1) *while RGB is dark too* — a flat IR frame next to a usable RGB picture is a different fault and is left alone. Measured: IR-only dark frames sit at 0.31 from daylight-enrolled models (gate 0.40), so no separate night enrolment is needed. LED-only imaging (on − off) gained ≈ 0.02 and was not worth its toggle. Caveat: the driver reports the LED control as on at open, but the LED may not be lit until a SET — the emitter warm-up above always writes it. The rule is specific to modules that share a USB device; separate cameras never trigger it.
 
+**Shared-USB IR+RGB read (2026-12-10, issue #31 class).** A Windows-Hello module that puts both
+sensors on one USB bus cannot sustain a strictly-paired read at full rate: the slower RGB stream
+(MJPG decode, fewer fps) stalls while IR races ahead, so a `read_set` that dropped every unpaired
+frame starved RGB recognition and the anti-spoof CNN. The auth loop therefore reads
+`read_set(pair_drop=False)` — it keeps the newest RGB frame each round even when it lags the fresh
+IR frame — and deduplicates by `frame.t`, so each spectrum enters `obs` at its own real rate and no
+frame is embedded twice (IR is always fresh, so every set still carries a new IR frame). Recognition
+and fusion are per-spectrum, so decoupling the two observation streams is safe; cross-spectrum
+liveness, which *does* need simultaneity, re-checks the two timestamps itself and abstains on a stale
+pair (§7.1).
+
+**Liveness-hold window (2026-12-10).** The base `window_ms` is tuned for the fast accept and is too
+short to both show the "move your head a little" hint and give the user time to act on it. Once the
+user has been recognised but a still head leaves the motion voter abstaining, the capture window is
+extended to the full `hard_timeout_ms` so there is time to move and prove liveness; the password still
+follows at the hard cap.
+
 **Phases.** Every log line carries `ph=models,cams,face` (ms to models loaded, cameras open, first face), so a slow attempt says where the time went.
+
+### 6.2a Experimental libcamera / IPU6 backend (`engine/libcamera_capture.py`)
+
+Recent MIPI/IPU6 laptop webcams (newer Dell XPS, ThinkPad X1, Meteor/Lunar Lake machines) wire the
+sensor through Intel's IPU6 image-processing unit over MIPI and expose **no `/dev/videoN` capture
+node** — only a media-controller graph that OpenCV/V4L2 cannot open (§3 already lists such nodes as
+unusable). An **experimental** path handles them through the **libcamera** stack (its IPU6 pipeline
+handler, usually fed by a running **PipeWire** session). `LibcameraVideoCapture` is a
+`cv2.VideoCapture` work-alike, so the existing `_Reader`/`Capture` machinery drives it unchanged;
+`cameras.is_libcamera_device` routes a MIPI/IPU6 id (or an explicit `libcamera:` prefix) to it, and
+`libcamera` is imported **lazily inside functions** so a machine without the bindings is unaffected.
+It fails open like every other capture path.
+
+**Honest status.** This backend is **UNVERIFIED on real hardware** — it was written with no IPU6
+device and without `python3-libcamera` installed, so every libcamera-API call and the pixel-format
+byte order are provisional and flagged `# ASSUMPTION:` in the source (the list of things to confirm
+on a real sensor). It needs the libcamera Python bindings (`python3-libcamera`, packaged on
+Ubuntu 23.10+/recent Debian only) and, in practice, a running PipeWire / IPU6 pipeline. It is an
+**optional, distro-packaged extra** — the core keeps its zero-pip, distro-Python invariant and does
+not depend on libcamera. 15 mocked tests exercise the glue; the API contract still has to be confirmed
+on real hardware. Setup lives in docs/usage.md's "IPU6 / MIPI cameras (experimental)" section.
 
 ### 6.3 Quality gate (≈ 1 ms/frame)
 Drop frames that are dark (below threshold), blown out (p95 > 250), blurred (Laplacian variance < 60 at 320 px), or where the face box would be < 60 px. A window with *only* dark IR frames ends with reason `dark` — this is the emitter-failure signature and `doctor` reports it.
@@ -314,7 +353,7 @@ No gate is a constant. `engine/calibration.py` derives the recognition threshold
 
 ### 6.8 Security policy, identities, conditions
 
-**Policy (`engine/policy.py`).** Three presets resolved *at attempt time* from the measured gates (an unlock never rewrites the config): `convenience` (raw gate or whitened path, one PASS), `balanced` (default: the colour camera must agree whenever it sees the face well — `rgb_when_bright` — and at least one liveness PASS with no FAILs), `strict` (gate −0.05 capped at 0.35, RGB match mandatory, whitened path off, a shadow-test or anti-spoof PASS required, learning off). `balanced` carries `required_votes = 2`, but by §6.5's degraded-profile rule an accept needs only one PASS when the other voters abstain — which is the common case on an IR-only night unlock (cross-spectrum is usually the only non-abstaining voter), so two-of-two is a soft ceiling, not a hard gate; a true two-voter requirement is a deliberate opt-in. Presets only ever *tighten* the calibrated gate. `security.policy_<service>` overrides per PAM service (`sudo`, `polkit`, `login`, `unlock`; `off` disables). Text-console logins are off unless `behaviour.tty_login`. **Lockout**: off by default (`lockout_failures = 0`) — the password is always available, so a lockout only creates denial-of-service; when set, `security.lockout_failures` liveness FAILs within `lockout_minutes` (spoof signals only — never "no face" or a plain mismatch) pause face unlock for that user for `lockout_minutes`, reason `lockout`; the password path is untouched by construction. The log carries `policy=` when not balanced.
+**Policy (`engine/policy.py`).** Three presets resolved *at attempt time* from the measured gates (an unlock never rewrites the config): `convenience` (raw gate or whitened path, one PASS), `balanced` (default: the colour camera must agree whenever it sees the face well — `rgb_when_bright` — and at least one liveness PASS with no FAILs), `strict` (gate −0.05 capped at 0.35, RGB match mandatory, whitened path off, a **strong-voter** PASS required — the shadow test, the anti-spoof CNN, or the active-IR emitter challenge (`active_ir` is now a real strong + spoof voter; it was inert before v0.13.0) — learning off). `balanced` carries `required_votes = 2`, but by §6.5's degraded-profile rule an accept needs only one PASS when the other voters abstain — which is the common case on an IR-only night unlock (cross-spectrum is usually the only non-abstaining voter), so two-of-two is a soft ceiling, not a hard gate; a true two-voter requirement is a deliberate opt-in. Presets only ever *tighten* the calibrated gate. `security.policy_<service>` overrides per PAM service (`sudo`, `polkit`, `login`, `unlock`; `off` disables). **As of v0.13.0 `policy_sudo` and `policy_polkit` default to `strict`** while `login` and `unlock` stay `balanced`: elevating a privilege therefore requires a strong liveness voter, which is tighter against a held-up photo, whereas a login/unlock still accepts on cross-spectrum alone at night. This is a deliberate response to the honest 2-D ceiling — a flat printed photo *can* pass `balanced` (§9), so elevation leans on the voters that a flat print cannot satisfy. Set `policy_sudo`/`policy_polkit` back to `balanced` (`ward tune policy …` or the app Settings page) to relax. Text-console logins are off unless `behaviour.tty_login`. **Lockout**: off by default (`lockout_failures = 0`) — the password is always available, so a lockout only creates denial-of-service; when set, `security.lockout_failures` liveness FAILs within `lockout_minutes` (spoof signals only — never "no face" or a plain mismatch) pause face unlock for that user for `lockout_minutes`, reason `lockout`; the password path is untouched by construction. The log carries `policy=` when not balanced.
 
 **Identities.** A store belongs to a Linux login; each model carries an `identity` ("" = the owner, else a name). `enroll --identity "Alice"` runs the fused window for another person; `Store.nearest()` returns the matched model so the accept logs `who=Alice`; online learning inherits the matched identity. `--fresh` scoped to the identity never deletes the others; `models --remove-identity` does. Any registered face unlocks the login — the security decision is the registration, made by root.
 
@@ -329,6 +368,7 @@ Requires a face in the IR frame **and** the paired RGB frame, and their boxes to
 - Screen replay: face in RGB, none in IR → **FAIL**.
 - IR-tuned print: face in IR, RGB sees flat grey → **FAIL**.
 - Dark room where RGB legitimately sees nothing: IR mean ok, RGB mean < `rgb_dark_threshold` → **ABSTAIN** (not FAIL). This distinction is what keeps night-time unlocks working.
+- **Simultaneity guard (2026-12-10).** Because the auth loop now reads unpaired (`pair_drop=False`, §6.2) to keep the slow RGB stream alive on a shared-USB module, the voter re-checks the IR and RGB frames' own timestamps and runs only on a pair captured within `SYNC_TOLERANCE_MS` (40 ms); a stale IR/RGB pair → **ABSTAIN**, rather than inventing a liveness signal from a box the user has already left.
 
 ### 7.2 Anti-spoof CNN (RGB) — ~3 ms per frame
 Silent-Face-Anti-Spoofing (Minivision MiniFASNetV2, Apache-2.0; ONNX export by yakhyo/face-anti-spoofing, Apache-2.0) **bundled** as `ward/models/minifasnet_v2.onnx` (1.7 MB, sha256 pinned in the voter and checked at load), run with `cv2.dnn` (loads on OpenCV 4.6). Preprocessing = the reference `crop_face`: detector box ×2.7 around its centre (scale clamped to fit the frame), 80×80, BGR, raw 0–255, no normalisation. Output: print / real / replay softmax.

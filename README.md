@@ -107,8 +107,10 @@ are in the **[Install guide](docs/install.md)**.
 
 > [!NOTE]
 > Ward is at its best on a laptop with a **Windows Hello infrared camera** (most 2019+
-> business/premium models). A plain colour webcam works too, just without infrared liveness and
-> night unlock.
+> business/premium models), including modules that share one USB bus between IR and colour. A plain
+> colour webcam works too, just without infrared liveness and night unlock. Newer MIPI/IPU6 webcams
+> (recent XPS, ThinkPad X1, Meteor/Lunar Lake) with no `/dev/video` node have an **experimental,
+> unverified** libcamera backend — see [Usage → IPU6 / MIPI cameras](docs/usage.md#ipu6--mipi-cameras-experimental).
 
 ## Documentation
 
@@ -126,10 +128,13 @@ are in the **[Install guide](docs/install.md)**.
 ## Security & limits, up front
 
 Ward is a **2D** face system — no depth sensor. It defeats phone-screen photos and darkness; it does
-**not** claim to defeat a high-quality printed infrared photograph, and identical twins defeat any 2D
-system. Treat it as **strong convenience with a password fallback** — the class of Windows Hello on
-the same hardware, not Face ID. No false-accept *rate* is certified yet. See
-[How it works → Honest limits](docs/how-it-works.md#honest-limits) and [SECURITY.md](SECURITY.md).
+**not** claim to defeat a high-quality printed photograph, and identical twins defeat any 2D
+system. Because a printed photo *can* pass the everyday preset, **`sudo` and polkit default to a
+`strict` preset** that requires a strong liveness voter to elevate; login and screen-unlock stay
+`balanced` (both tunable per service). Treat it as **strong convenience with a password fallback** —
+the class of Windows Hello on the same hardware, not Face ID. No false-accept *rate* is certified
+yet. See [How it works → Honest limits](docs/how-it-works.md#honest-limits) and
+[SECURITY.md](SECURITY.md).
 
 ## Contributing
 
