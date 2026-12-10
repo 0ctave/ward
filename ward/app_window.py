@@ -187,42 +187,134 @@ class App(Adw.Application):
         self._groups = {}
 
     # ---- window
+    PAGES = (("overview", "Overview", "go-home-symbolic"), ("people", "People", "system-users-symbolic"),
+             ("reliability", "Reliability", "emblem-ok-symbolic"), ("settings", "Settings", "emblem-system-symbolic"),
+             ("advanced", "Advanced", "applications-engineering-symbolic"))
+
     def on_activate(self, *_):
         appui._load_css()
         self.win = Adw.ApplicationWindow(application=self, title="ward")
         self.win.set_default_size(1040, 780)
         self.console = Console()
         self.runner = Runner(self.console, on_start=lambda: self.console_btn.set_active(True))
-        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        header = Adw.HeaderBar(); header.set_title_widget(Adw.WindowTitle(title="Ward", subtitle=f"face unlock · v{__version__}"))
-        refresh = Gtk.Button(icon_name="view-refresh-symbolic"); refresh.set_tooltip_text("Refresh"); refresh.connect("clicked", lambda *_: self.refresh(people=self.people is not None))
-        header.pack_end(refresh)
-        self.console_btn = Gtk.ToggleButton(icon_name="utilities-terminal-symbolic"); self.console_btn.set_tooltip_text("Show the command output")
-        header.pack_end(self.console_btn)
-        root.append(header)
+
+        # The page stack is the single source of truth for which page is shown; the sidebar and the
+        # content-header title are views onto it (they follow notify::visible-child-name), so every
+        # stack.set_visible_child_name(...) elsewhere — and the camera/setup pages added later — keep
+        # working unchanged.
         self.stack = Gtk.Stack(); self.stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
         self.stack.set_transition_duration(200)   # tuned, consistent page crossfades
-        side = Gtk.StackSidebar(); side.set_stack(self.stack); side.set_size_request(180, -1); self.side = side
-        body = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
-        body.append(side)
-        content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL); content.set_hexpand(True)
+        self._titles = {}
+        self.pages = {}
+        for key, title, _icon in self.PAGES:
+            page = Adw.PreferencesPage(); page.set_margin_top(6)
+            self.pages[key] = page; self._titles[key] = title
+            self.stack.add_titled(page, key, title)
+
+        # header buttons shared by both shells
+        self.refresh_btn = Gtk.Button(icon_name="view-refresh-symbolic"); self.refresh_btn.set_tooltip_text("Refresh")
+        self.refresh_btn.update_property([Gtk.AccessibleProperty.LABEL], ["Refresh status"])
+        self.refresh_btn.connect("clicked", lambda *_: self.refresh(people=self.people is not None))
+        self.console_btn = Gtk.ToggleButton(icon_name="utilities-terminal-symbolic")
+        self.console_btn.set_tooltip_text("Show the command output")
+        self.console_btn.update_property([Gtk.AccessibleProperty.LABEL], ["Show the command output"])
+
+        # the content body: the page stack over a slide-up console revealer
+        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL); body.set_vexpand(True)
         scroller = Gtk.ScrolledWindow(); scroller.set_child(self.stack); scroller.set_vexpand(True)
-        content.append(scroller)
+        body.append(scroller)
         rev = Gtk.Revealer(); rev.set_transition_type(Gtk.RevealerTransitionType.SLIDE_UP)
         self.console.set_margin_start(18); self.console.set_margin_end(18); self.console.set_margin_bottom(12)
         rev.set_child(self.console); rev.set_vexpand(False)       # the console's vexpand must not steal the page's height
         self.console_btn.bind_property("active", rev, "reveal-child", 0)
-        content.append(rev)
-        body.append(content); body.set_vexpand(True)
-        root.append(body)
+        body.append(rev)
+
+        # Adaptive libadwaita shell (NavigationSplitView + ToolbarView + a collapse breakpoint) needs
+        # libadwaita 1.4; the distro matrix still includes libadwaita 1.1/1.2 (Ubuntu 22.04, Debian 12),
+        # where those widgets do not exist — fall back to the plain Stack + StackSidebar there so the
+        # app never fails to start.
+        root = self._adaptive_shell(body) if adw_at_least(4) else self._legacy_shell(body)
         self.toast = Adw.ToastOverlay(); self.toast.set_child(root)
         self.win.set_content(self.toast)
-        self.pages = {}
-        for key, title in (("overview", "Overview"), ("people", "People"), ("reliability", "Reliability"), ("settings", "Settings"), ("advanced", "Advanced")):
-            page = Adw.PreferencesPage(); page.set_margin_top(6)
-            self.pages[key] = page; self.stack.add_titled(page, key, title)
+        # the title / sidebar / nav-lock all follow the stack, whoever switched it
+        self.stack.connect("notify::visible-child-name", self._on_page_changed)
         self.win.present()
         self.refresh(people=ROOT)
+
+    def _adaptive_shell(self, body):
+        split = self.split = Adw.NavigationSplitView()
+        split.set_min_sidebar_width(200); split.set_max_sidebar_width(260)
+        # sidebar: a navigation list of the top-level pages
+        self.side = Gtk.ListBox(); self.side.add_css_class("navigation-sidebar")
+        self.side.set_selection_mode(Gtk.SelectionMode.SINGLE)
+        self._side_rows = {}
+        for key, title, icon in self.PAGES:
+            rowbox = Gtk.Box(spacing=12)
+            for s in ("top", "bottom"):
+                getattr(rowbox, f"set_margin_{s}")(10)
+            rowbox.append(Gtk.Image.new_from_icon_name(icon))
+            rowbox.append(Gtk.Label(label=title, xalign=0))
+            row = Gtk.ListBoxRow(); row.set_child(rowbox); row._key = key
+            self.side.append(row); self._side_rows[key] = row
+        self.side.connect("row-activated", lambda _lb, row: self.stack.set_visible_child_name(row._key))
+        side_tv = Adw.ToolbarView()
+        side_head = Adw.HeaderBar()
+        side_head.set_title_widget(Adw.WindowTitle(title="Ward", subtitle=f"v{__version__}"))
+        side_tv.add_top_bar(side_head)
+        side_sc = Gtk.ScrolledWindow(); side_sc.set_child(self.side); side_sc.set_vexpand(True)
+        side_tv.set_content(side_sc)
+        split.set_sidebar(Adw.NavigationPage(title="Ward", child=side_tv))
+        # content: a toolbar view whose header shows the active page's title + the window actions
+        content_tv = Adw.ToolbarView()
+        content_head = Adw.HeaderBar()                 # auto-shows the NavigationPage title
+        content_head.pack_end(self.refresh_btn); content_head.pack_end(self.console_btn)
+        content_tv.add_top_bar(content_head)
+        content_tv.set_content(body)
+        self._content_page = Adw.NavigationPage(title="Overview", child=content_tv)
+        split.set_content(self._content_page)
+        # collapse to a single pane on a narrow window
+        bp = Adw.Breakpoint.new(Adw.BreakpointCondition.new_length(
+            Adw.BreakpointConditionLengthType.MAX_WIDTH, 550, Adw.LengthUnit.PX))
+        bp.add_setter(split, "collapsed", True)
+        self.win.add_breakpoint(bp)
+        self.side.select_row(self._side_rows["overview"])
+        return split
+
+    def _legacy_shell(self, body):
+        # libadwaita < 1.4: the pre-adaptive HeaderBar + StackSidebar layout (no per-page title,
+        # no collapse — but it starts on Ubuntu 22.04 / Debian 12).
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        header = Adw.HeaderBar()
+        header.set_title_widget(Adw.WindowTitle(title="Ward", subtitle=f"face unlock · v{__version__}"))
+        header.pack_end(self.refresh_btn); header.pack_end(self.console_btn)
+        root.append(header)
+        self.side = Gtk.StackSidebar(); self.side.set_stack(self.stack); self.side.set_size_request(180, -1)
+        split = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL); split.set_vexpand(True)
+        split.append(self.side)
+        body.set_hexpand(True)
+        split.append(body)
+        root.append(split)
+        return root
+
+    def _on_page_changed(self, *_):
+        """Keep the content-header title, the sidebar selection and the nav-lock in step with the
+        stack, whoever switched it (a sidebar click, a 'Manage' button, the wizard, the camera flow)."""
+        name = self.stack.get_visible_child_name()
+        # the camera session and the setup wizard are full-window flows: lock the sidebar and Refresh
+        # so a stray click can't abandon them mid-way (the research's wizard-self-containment fix).
+        taken_over = name in ("camera", "setup")
+        self.side.set_sensitive(not taken_over)
+        self.refresh_btn.set_sensitive(not taken_over)
+        if not getattr(self, "split", None):           # legacy shell: no per-page title / collapse
+            return
+        title = self._titles.get(name) or {"setup": "Set up Ward"}.get(name) \
+            or (self.cam_title.get_label() if name == "camera" and getattr(self, "cam_title", None) else "Ward")
+        self._content_page.set_title(title or "Ward")
+        row = self._side_rows.get(name)
+        if row is not None and self.side.get_selected_row() is not row:
+            self.side.select_row(row)
+        if self.split.get_collapsed():                 # on narrow screens, bring the content pane forward
+            self.split.set_show_content(True)
 
     # ---- data
     def refresh(self, people=False):
@@ -387,9 +479,8 @@ class App(Adw.Application):
         cw._apply({"phase": "intro", "manual_start": False, "intro_text": "Approve the administrator prompt to start the camera"})
         appui._set_pill(cw.pill_over, "Waiting for you to approve…", "")
         self._back_page = self.stack.get_visible_child_name() or "people"
-        self._go("camera", Gtk.StackTransitionType.SLIDE_LEFT)   # drill-in slides left
+        self._go("camera", Gtk.StackTransitionType.SLIDE_LEFT)   # drill-in slides left (also locks the nav)
         self._coach_fade_in()                                    # the shield settles in, not a hard pop
-        self.side.set_sensitive(False)
         self.console.write(f"$ {'🔑 ' if not ROOT else ''}ward {' '.join(argv)}\n")
         appui._set_pill(self.console.state, "running", "accent")
         try:
@@ -457,7 +548,8 @@ class App(Adw.Application):
 
     def _camera_done(self, rc, seen):
         self.cam_proc = None
-        self.side.set_sensitive(True)
+        # nav-lock is released by _on_page_changed when we switch back below; on the failed path that
+        # keeps the camera card up, it stays locked (correct — the flow is still on screen).
         if rc in (126, 127) and not ROOT:
             self.console.write("administrator authorisation was cancelled or refused\n")
             self._toast("Administrator authorisation was cancelled")
