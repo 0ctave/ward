@@ -93,6 +93,20 @@ sudo ward lab --text                # the reliability bench, text mode
 
 Running bare `ward` on a headless box tries the app, finds no GTK, and prints the CLI commands to use.
 
+## IPU6 / MIPI cameras (experimental)
+
+Many 2023+ laptops (recent XPS, ThinkPad X1, Meteor/Lunar Lake machines) wire the webcam through
+Intel's IPU6 over MIPI, which exposes **no plain `/dev/video*` capture node** — so the normal V4L2
+path can't see it and `ward doctor` reports the sensor as unusable. Ward ships an **experimental**
+libcamera backend for these. It needs the libcamera stack (`ward doctor` lists the packages for your
+distro — e.g. `python3-libcamera`, `pipewire`, the GStreamer libcamera plugin; note `python3-libcamera`
+is only packaged on Ubuntu 23.10+ / recent Debian) and a running PipeWire session.
+
+To use it, set the camera to a `libcamera:<id>` device id in `/etc/ward/config.toml` (list ids with
+`cam-ctrl --list-cameras` from the libcamera tools). This path is **unverified on real hardware** — if
+the preview is blank or the colours look swapped, please open an issue with your camera model; the
+pixel-format handling is the most likely thing to need a per-device tweak.
+
 ## Command reference
 
 `*` = root needed for the action but not for `status`.

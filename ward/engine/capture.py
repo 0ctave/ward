@@ -96,8 +96,13 @@ class _Reader(threading.Thread):
 
 
 def _open_one(spectrum: str, path: str, retries: int = 2, retry_ms: int = 150) -> cv2.VideoCapture:
-    """Open one V4L2 device. A busy device is retried briefly: the most common cause is the
-    previous attempt (or a preview) still releasing it (roadmap R3)."""
+    """Open one camera. A busy V4L2 device is retried briefly: the most common cause is the previous
+    attempt (or a preview) still releasing it (roadmap R3). An IPU6/MIPI sensor (no V4L2 node) is
+    routed to the experimental libcamera backend."""
+    from .libcamera_capture import LibcameraVideoCapture, is_libcamera_device
+    if is_libcamera_device(path):
+        # IPU6/MIPI: no /dev/videoN capture node — open via libcamera (experimental, fails open)
+        return LibcameraVideoCapture(path, width=CAPTURE_WIDTH, height=CAPTURE_WIDTH * 9 // 16)
     if not os.path.exists(path):
         raise CaptureError(f"{spectrum} camera {path} does not exist")
     if not is_physical(path):
