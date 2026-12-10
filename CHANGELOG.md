@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.15.0 — 2026-12-10
+
+### Changed
+- `ward lab` now compares the **real** security presets (convenience / balanced / strict) via the same decision function the authenticator uses, instead of a private copy that had drifted — so each column shows what sudo / login / polkit would actually decide on that frame. The per-subject summary reports IR and RGB separately (previously only the first sample's camera), tags each subject genuine / impostor / spoof, and every sample records a per-stage latency breakdown (capture / observe / recognise / liveness / pose) in the CSV.
+- The emitter-modulation shadow liveness test now skips its LED toggle (and the ~4 settle frames it costs) when the IR face is already saturated. A blown face makes it abstain regardless, so paying the toggle latency was pure lag — this trims it from every unlock on modules whose emitter over-exposes the face, with no change to the decision.
+- The recognition decision fuses each camera's frames once per attempt step instead of twice, trimming redundant work from the hot path (no behaviour change).
+
+### Fixed
+- On systems with per-service, declarative PAM (NixOS), `ward doctor` and the app no longer report face unlock as "NOT enabled" when it is in fact wired in. Status detection now also reads the per-service `/etc/pam.d` files (sudo, login, polkit…), reports which services are covered, and the "enable" guidance points at the OS config / the ward NixOS module instead of `ward pam enable` (which can't edit a read-only `/nix/store` PAM stack).
+
 ## 0.14.0 — 2026-12-10
 
 ### Added
