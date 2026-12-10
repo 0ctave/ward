@@ -778,6 +778,17 @@ class Engine:
         if em is None or not em.available or cap is None or li is None or li.box is None:
             self._shadow_done = ABSTAIN(shadow.NAME, (em.error if em is not None and em.error else "toggle unavailable"))
             return self._shadow_done
+        # Fast path: if the face is already saturated on the recognition frame, the LED toggle can't
+        # reveal self-shadowing (clipped pixels read 255 lit or not) and shadow.vote() would ABSTAIN
+        # anyway — so skip the ~4-frame LED toggle entirely. This is the common case when the emitter
+        # over-exposes the IR face, where the toggle latency was being paid only to abstain.
+        gray = getattr(getattr(li, "frame", None), "gray", None)
+        if gray is not None:
+            sat = shadow._clipped_frac(gray, li.box)
+            if sat >= shadow.SAT_FRAC:
+                self._shadow_done = ABSTAIN(shadow.NAME, f"face saturated ({sat * 100:.0f}% clipped) — shadow signal unreliable")
+                self.say(f"shadow test: {self._shadow_done}({self._shadow_done.reason}) [toggle skipped]")
+                return self._shadow_done
         def read_gray():
             fr = cap.read_one("ir", flush=1)
             return None if fr is None else fr.gray
