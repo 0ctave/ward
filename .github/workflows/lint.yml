@@ -6,6 +6,7 @@ permissions:
 jobs:
   python:
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -16,18 +17,22 @@ jobs:
         run: python3 -m compileall -q ward tests
       # Advisory: ruff at pyflakes level (config in pyproject). Promote to a required check once a
       # green run confirms the backlog is clean — ruff is a CI-only dev tool, never a runtime dep.
+      # Retried so a PyPI blip can't red the hard-gate job; the lint step itself stays advisory.
       - name: Install ruff
-        run: pipx install ruff
+        run: for i in 1 2 3; do pipx install ruff && break || sleep 10; done
       - name: Lint (ruff — advisory)
         continue-on-error: true
         run: ruff check . --output-format=github
 
   c-module:
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - name: Install toolchain
-        run: sudo apt-get update && sudo apt-get install -y gcc libpam0g-dev cppcheck
+        run: |
+          for i in 1 2 3; do sudo apt-get update && break || sleep 10; done
+          sudo apt-get install -y -o Acquire::Retries=3 gcc libpam0g-dev cppcheck
       # Hard gate: the PAM module must build clean with warnings as errors.
       - name: Compile the PAM module (-Werror)
         run: gcc -O2 -Wall -Wextra -Werror -fPIC -shared -o /tmp/pam_ward.so data/pam_ward.c
@@ -37,10 +42,12 @@ jobs:
 
   shell:
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - name: ShellCheck the install and packaging scripts (advisory)
         continue-on-error: true
         run: |
-          sudo apt-get update && sudo apt-get install -y shellcheck
+          for i in 1 2 3; do sudo apt-get update && break || sleep 10; done
+          sudo apt-get install -y -o Acquire::Retries=3 shellcheck
           shellcheck -S warning install.sh packaging/*.sh packaging/debian/postinst packaging/debian/prerm packaging/debian/postrm
