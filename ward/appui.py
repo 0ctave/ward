@@ -948,7 +948,8 @@ class LabWindow(_Shell):
         dec = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8); dec.add_css_class("fu-card")
         eb = Gtk.Label(xalign=0, label="DECISION"); eb.add_css_class("fu-eyebrow"); dec.append(eb)
         self.dec_rows = {}
-        for key, name in (("strict", "Strict"), ("whitened", "Whitened"), ("whitened+liveness", "Whitened + liveness")):
+        for key in labmod.POLICIES:
+            name = key.capitalize()
             r = Gtk.Box(spacing=12)
             state = Gtk.Label(label="—", xalign=0); state.add_css_class("title-2"); state.set_size_request(118, -1)
             col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
@@ -1094,7 +1095,8 @@ class LabWindow(_Shell):
         while child is not None:
             nxt = child.get_next_sibling(); grid.remove(child); child = nxt
         rows = self.ev.summary() if self.ev else []
-        heads = ("subject", "n", "strict", "whitened", "w+live", "raw med", "raw min", "w/thr")
+        policies = self.labmod.POLICIES
+        heads = ("subject", "kind", "n") + tuple(p[:8] for p in policies) + ("ir med", "ir min", "w/thr")
         for c, h in enumerate(heads):
             l = Gtk.Label(label=h, xalign=0 if c == 0 else 1); l.add_css_class("caption"); l.add_css_class("fu-dim"); grid.attach(l, c, 0, 1, 1)
         if not rows:
@@ -1102,8 +1104,8 @@ class LabWindow(_Shell):
             return
         fmt = lambda v, f="{:.2f}": "–" if v is None else f.format(v)
         for i, r in enumerate(rows, start=1):
-            cells = (r["subject"], str(r["n"]), f"{r['strict']*100:.0f} %", f"{r['whitened']*100:.0f} %", f"{r['whitened+liveness']*100:.0f} %",
-                     fmt(r["raw_median"]), fmt(r["raw_min"]), fmt(r["w_median"]))
+            cells = (r["subject"], r.get("kind", ""), str(r["n"])) + tuple(f"{r[p]*100:.0f} %" for p in policies) \
+                + (fmt(r.get("ir_raw_median")), fmt(r.get("ir_raw_min")), fmt(r.get("ir_w_median")))
             for c, text in enumerate(cells):
                 l = Gtk.Label(label=text, xalign=0 if c == 0 else 1)
                 l.add_css_class("caption"); l.add_css_class("numeric")

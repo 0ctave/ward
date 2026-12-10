@@ -203,7 +203,10 @@ class Lab(unittest.TestCase):
         self.assertTrue(samples)
         last = samples[-1]
         self.assertTrue(last.faces["ir"]); self.assertIsNotNone(last.raw["ir"])
-        self.assertIn("strict", last.decisions); self.assertTrue(last.decisions["strict"], last.reason)
+        # the lab now decides via the real presets: a clean IR match accepts "convenience"; "strict"
+        # legitimately may reject (it needs RGB agreement + a strong voter) — just assert it's reported
+        self.assertIn("strict", last.decisions)
+        self.assertTrue(last.decisions["convenience"], last.reason)
         self.assertIsNotNone(last.yaw)                       # pose ran on the synthetic landmarks
         rows = ev.summary()
         self.assertEqual(rows[0]["subject"], "me"); self.assertGreater(rows[0]["n"], 0)
