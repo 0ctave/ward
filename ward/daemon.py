@@ -95,6 +95,7 @@ class Resident:
         self.lock = threading.Lock()
         self.started = 0.0          # monotonic start of the running attempt (0 = idle)
         self.budget_s = 0.0         # its hard timeout
+        self.prewarm = None         # a prewarm.Prewarm when pre-warm-on-lock is enabled (roadmap R5); set by serve()
         self.warm(cfgmod.load())
 
     def wedged(self, now: float | None = None) -> bool:
@@ -135,6 +136,11 @@ class Resident:
         try:
             if not alive():
                 return                                         # the client gave up while queued: no phantom attempt
+            # R5: take any lock-time pre-opened Capture. We hold self.lock (the camera lock), so no
+            # pre-open is in flight; the engine owns `pre` from here and closes it. Taken only after
+            # the alive() check so a client that gave up never strands an open camera.
+            pw = getattr(self, "prewarm", None)
+            pre = pw.take() if pw is not None else None
             try:
                 for k in PAM_ENV:
                     if k in env:
@@ -148,8 +154,18 @@ class Resident:
                 eng.events = lambda kind, **kw: send({"event": kind, **kw})
                 if req.get("verbose"):
                     eng.say = lambda msg: send({"say": msg})
-                out = eng.authenticate(user)
+                out = eng.authenticate(user, prewarm_cap=pre)
             finally:
+                # Always close the pre-warmed capture here (we still hold self.lock, the camera lock).
+                # The engine closes it too on the paths that use it, but authenticate has early returns
+                # (ssh/policy/lockout/no-models/store/camera-mismatch) that never touch it — and warm()
+                # or Engine() can raise before it is reached. close() is idempotent, so a double close
+                # from the reuse path is a safe no-op; this guarantees the exclusive camera never leaks.
+                if pre is not None:
+                    try:
+                        pre.close()
+                    except Exception:
+                        pass
                 for k, v in saved.items():
                     if v is None:
                         os.environ.pop(k, None)
@@ -194,6 +210,13 @@ def serve(path: str = SOCK) -> int:
     iv = watchdog_interval()
     if iv:
         threading.Thread(target=watchdog_loop, args=(res, iv), daemon=True, name="watchdog").start()
+    if res.cfgmod.load().get("timing", {}).get("prewarm_on_lock", True):
+        try:                                                   # roadmap R5: open the cameras while locked so unlock is instant
+            from . import prewarm as prewarmmod
+            res.prewarm = prewarmmod.Prewarm(res.cfgmod, res.lock)
+            prewarmmod.start(res.prewarm)
+        except Exception as e:                                 # pre-warm is a speed-up, never a dependency
+            print(f"wardd: pre-warm-on-lock unavailable: {e}", flush=True)
     while True:
         conn, _ = srv.accept()
         threading.Thread(target=handle, args=(res, conn), daemon=True).start()
