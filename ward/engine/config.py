@@ -31,23 +31,24 @@ DEFAULTS: dict[str, dict[str, Any]] = {
     "liveness": {
         "required_votes": 2, "cross_spectrum": True, "antispoof_cnn": True,
         "shadow_test": "auto", "shadow_toggle_ms": -1, "motion": True, "motion_challenge": False,
-        "require_liveness_when_available": True,
+        "active_ir": False, "active_ir_steps": 6,
+        "require_liveness_when_available": True, "accept_strong_when_saturated": False,
     },
     "timing": {"settle_ms": 0, "window_ms": 2500, "hard_timeout_ms": 4000},
     "emitter": {"unit": 0, "selector": 0, "on": "", "off": ""},
     "behaviour": {"abort_if_ssh": True, "tty_login": False,
                   "learn": True, "learn_max_dist": 0.30, "learn_min_novelty": 0.25, "learn_per_bin": 2, "learn_max_total": 12,
                   "notify": "accept", "sound": True, "skip_login": False, "record_dir": "", "record_cap": 10, "record_which": "all"},
-    "security": {"policy": "balanced", "policy_sudo": "", "policy_polkit": "", "policy_login": "", "policy_unlock": "",
+    "security": {"policy": "balanced", "policy_sudo": "strict", "policy_polkit": "strict", "policy_login": "", "policy_unlock": "",
                  "lockout_failures": 0, "lockout_minutes": 15},
 }
 
 _COMMENTS = {
     "cameras": "Stable ids usb:<vid>:<pid>:<iface> (setup writes them), 'auto', or a /dev path; '' = none.",
     "recognition": "recogniser = dlib (distro) | arcface (`ward recogniser install`; tighter identity clusters). certainty = max raw distance (dlib scale for every recogniser; 0.6 is 'same person'). whitened (off by default — keep it off on ArcFace+IR: re-measured 2026-12 against real multi-light frames, whitening COLLAPSES the raw distance's separation. A genuine dim/bright/ok face (raw ~0.40) and a blown/profile non-match (raw 0.50–0.70) all map to ~16 whitened, because ArcFace-on-IR within-class lighting/pose spread overwhelms identity, so WCCN scales identity down too. Raw distance already carries across lights; whitened does not. It may still help a tight-cluster recogniser e.g. dlib): also accept raw <= hard_cap when the distance whitened by the user's own variation is under its learned threshold. early_reject: end the window as soon as fusion_frames+2 frames all sit above this distance (0 = off).",
-    "liveness": "Voters return PASS/FAIL/ABSTAIN; `required_votes` PASSes and zero FAILs are needed. shadow_test = auto runs the emitter shadow test once `ward emitter toggle-bench` has written shadow_toggle_ms (<= 150).",
+    "liveness": "Voters return PASS/FAIL/ABSTAIN; `required_votes` PASSes and zero FAILs are needed. shadow_test = auto runs the emitter shadow test once `ward emitter toggle-bench` has written shadow_toggle_ms (<= 150). accept_strong_when_saturated (default off): accept a match well inside the gate even when IR saturation forced the shadow voter to abstain — recovers over-exposed genuine unlocks at the cost of weaker anti-spoof on still, saturated IR frames.",
     "timing": "Milliseconds. settle_ms > 0 waits for auto-exposure before the window (not needed with YuNet).",
-    "security": "policy = convenience | balanced | strict (`ward tune policy X`); policy_<service> overrides it for sudo / polkit / login / unlock ('' = default, 'off' = disabled there). lockout_failures liveness FAILs within lockout_minutes pause face unlock (password unaffected); 0 = never.",
+    "security": "policy = convenience | balanced | strict (`ward tune policy X`); policy_<service> overrides it for sudo / polkit / login / unlock ('' = default, 'off' = disabled there). sudo and polkit default to strict (a strong liveness voter is required to elevate — tighter against a photo; set policy_sudo/polkit = balanced to relax). lockout_failures liveness FAILs within lockout_minutes pause face unlock (password unaffected); 0 = never.",
     "emitter": "The IR LED control found by `ward emitter probe` (UVC extension unit; on/off = comma-separated bytes). unit 0 = use linux-enable-ir-emitter's instruction instead.",
     "behaviour": "learn: after a confident accept (raw <= learn_max_dist, liveness passed) store the live embedding as a learned model when it is novel (>= learn_min_novelty from existing ones), max learn_per_bin per pose bin and learn_max_total per spectrum; distance is measured against enrolled models only, and a single-frame accept never learns. notify: desktop notification after an attempt — accept | all | off. sound: a discreet confirmation chime in the enrol coach window (on by default; silent if the runtime has no sound library). skip_login: leave the FIRST login of a session to the password; tty_login: allow face unlock on text consoles (off by default).",
 }

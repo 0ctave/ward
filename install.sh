@@ -56,6 +56,17 @@ if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
     if systemctl restart ward.service; then echo "resident engine restarted"; else echo "$daemon_fail"; fi
   fi
 fi
+# The PAM auth path runs as root, but `ward doctor` and the app's camera preview run as the user and
+# need read access to /dev/video* — i.e. membership in the `video` group. Offer to add the invoking
+# user (a re-login applies it). Never forced: skipped when already a member or not run via sudo.
+if [[ -n "${SUDO_USER:-}" ]] && getent group video >/dev/null 2>&1; then
+  if ! id -nG "$SUDO_USER" 2>/dev/null | tr ' ' '\n' | grep -qx video; then
+    read -r -p "Add $SUDO_USER to the 'video' group so 'ward doctor'/the app can see the camera? [Y/n] " ans || ans=n
+    if [[ ! $ans =~ ^[Nn] ]]; then
+      usermod -aG video "$SUDO_USER" && echo "added $SUDO_USER to 'video' — log out and back in for it to apply"
+    fi
+  fi
+fi
 echo "installed: $BIN, $AUTH  (package in $LIB)"
 echo "next:  open \"Ward\" from your applications (or run: ward) — it sets everything up."
 echo "       headless / SSH?  sudo ward setup"

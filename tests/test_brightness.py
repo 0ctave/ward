@@ -25,6 +25,21 @@ class MeterTests(unittest.TestCase):
         self.assertEqual(brightness.FaceLight(60, 30, 100).state("ir"), "dim")
         self.assertEqual(brightness.FaceLight(240, 200, 255).state("rgb"), "blown")
 
+    def test_clip_fraction_metered_and_blown_when_mean_in_band(self):
+        # a face whose bright regions clip at 255 while the *mean* stays mid-band — the common
+        # close-to-emitter case. meter() must report the clipped fraction and state() must call it
+        # "blown" (not "ok") so the engine guides the user back / the shadow voter stays honest.
+        frame = np.full((360, 640), 20, np.uint8)
+        frame[100:180, 240:400] = 255                         # top half of the face clipped
+        light = brightness.meter(frame, Box(240, 100, 160, 160))
+        self.assertGreater(light.clip, 0.3)                   # ~half the inner face is clipped
+        self.assertTrue(70.0 <= light.mean <= 150.0)          # mean sits inside the IR band…
+        self.assertEqual(light.state("ir"), "blown")          # …yet it's correctly flagged blown
+        # no clipping + in-band mean is still "ok"
+        self.assertEqual(brightness.FaceLight(120, 80, 170, 0.0).state("ir"), "ok")
+        # the clip threshold is the gate, not the p95/mean rule
+        self.assertEqual(brightness.FaceLight(120, 80, 255, CLIP := brightness.CLIP_MAX).state("ir"), "blown")
+
     def test_normalise_identity_in_range_and_lifts_dark(self):
         ok = np.random.default_rng(0).integers(80, 160, (360, 640), dtype=np.uint8)
         self.assertIs(brightness.normalise(ok), ok)
@@ -56,7 +71,30 @@ class FirmwareCap(FakeCap):
         self.manual = False
 
 
+class GainCap(FakeCap):
+    """A UVC camera that exposes a writable GAIN but no manual EXPOSURE (common)."""
+    def __init__(self):
+        self.props = {cv2.CAP_PROP_AUTO_EXPOSURE: 3.0, cv2.CAP_PROP_EXPOSURE: -1.0, cv2.CAP_PROP_GAIN: 100.0}
+        self.manual = True
+    def set(self, p, v):
+        if p == cv2.CAP_PROP_EXPOSURE:
+            return False                              # exposure not writable on this camera
+        self.props[p] = float(v)
+        return True
+
+
 class ExposureTests(unittest.TestCase):
+    def test_gain_only_camera_steers_gain(self):
+        cap = GainCap()
+        e = brightness.Exposure(cap, "rgb")
+        self.assertTrue(e.manual)
+        self.assertTrue(e.use_gain)                   # no exposure control → fall back to gain
+        self.assertEqual(cap.props[cv2.CAP_PROP_GAIN], 100.0)   # restored to orig after probing
+        e.last_step = 0.0
+        self.assertTrue(e.steer(brightness.FaceLight(40, 10, 80)))  # dark face: take over, raise GAIN
+        self.assertGreater(cap.props[cv2.CAP_PROP_GAIN], 100.0)
+        self.assertEqual(cap.props[cv2.CAP_PROP_EXPOSURE], -1.0)    # exposure left untouched
+
     def test_probe_leaves_auto_and_steers_when_needed(self):
         cap = FakeCap()
         e = brightness.Exposure(cap, "rgb")
@@ -74,11 +112,25 @@ class ExposureTests(unittest.TestCase):
         e.restore()
         self.assertEqual(cap.props[cv2.CAP_PROP_AUTO_EXPOSURE], 3.0)
 
+    def test_clipping_face_in_band_is_capped_down(self):
+        # mean inside the band but the face clips → pull exposure DOWN (recover headroom), even
+        # though the old mean-only rule would have left it alone.
+        cap = FakeCap()
+        e = brightness.Exposure(cap, "ir")
+        e.last_step = 0.0
+        self.assertTrue(e.steer(brightness.FaceLight(120, 60, 255, clip=0.5)))
+        self.assertEqual(cap.props[cv2.CAP_PROP_AUTO_EXPOSURE], 1.0)   # took over
+        self.assertLess(cap.props[cv2.CAP_PROP_EXPOSURE], 250.0)       # stepped down
+        # an in-band, non-clipping face is still left alone
+        e.last_step = 0.0
+        self.assertFalse(e.steer(brightness.FaceLight(120, 80, 170, clip=0.0)))
+
     def test_firmware_auto_exposure_is_left_alone(self):
         cap = FirmwareCap()
         e = brightness.Exposure(cap, "ir")
         self.assertFalse(e.manual)
         self.assertFalse(e.steer(brightness.FaceLight(20, 5, 40)))
+        self.assertFalse(e.steer(brightness.FaceLight(120, 60, 255, clip=0.6)))  # clipping: still a no-op
         self.assertIn("firmware", e.describe())
 
 

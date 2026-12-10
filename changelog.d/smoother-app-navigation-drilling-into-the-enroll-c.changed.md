@@ -1,0 +1,1 @@
+- Smoother app navigation: drilling into the enroll/camera page slides left (back slides right) instead of an undirected crossfade, the coach fades in gently instead of popping, page crossfades are tuned to 200ms, and the auth-wait copy is calmer. All transitions honour the system's reduce-motion setting automatically

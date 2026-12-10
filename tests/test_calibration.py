@@ -126,8 +126,9 @@ class Passes(unittest.TestCase):
         st = col.feed(self._smp(yaw=-12, pitch=0, roll=0, face_w=100)); self.assertFalse(st["ok"])
         for _ in range(3): col.feed(self._smp(yaw=12, pitch=0, roll=0, face_w=100))
         self.assertEqual(col.current[0], "right")
-        col.skip(); self.assertEqual(col.current[0], "light")
-        for _ in range(3): st = col.feed(self._smp(yaw=None, face_w=100))  # light: any pose, unknown pose counts
+        # camera yaw −12 → display yaw +12 (mirrored): the user's right → completes 'right', the last pass
+        # now that the 'change your light' pass has been removed (people can't change the light mid-enrol)
+        for _ in range(3): st = col.feed(self._smp(yaw=-12, pitch=0, roll=0, face_w=100))
         self.assertTrue(st["finished"]); self.assertTrue(col.finished)
         self.assertGreater(len(col.measures), 15)
         self.assertEqual(col.feed(self._smp()), {"finished": True})
@@ -143,6 +144,60 @@ class Passes(unittest.TestCase):
             raw = {}; wdist = {}; light = {}; label = {}; yaw = None
         st = col.feed(Empty())
         self.assertEqual(st["hits"], 0); self.assertIsNone(st["ok"]); self.assertEqual(col.measures, [])
+
+
+class PitchedYawBand(unittest.TestCase):
+    """A pitched (up/down/diagonal) pose gets a wider YAW band — the ratio yaw couples with pitch."""
+
+    def test_level_poses_keep_the_tight_yaw_band(self):
+        # centre / left / right (pitch 0): yaw band stays at the base, pitch too
+        self.assertEqual(cal.pose_tolerance((0.0, 0.0)), (cal.POSE_TOLERANCE_DEG, cal.POSE_TOLERANCE_DEG))
+        self.assertEqual(cal.pose_tolerance((-28.0, 0.0)), (cal.POSE_TOLERANCE_DEG, cal.POSE_TOLERANCE_DEG))
+
+    def test_pitched_poses_widen_yaw_only(self):
+        ty, tp = cal.pose_tolerance((-19.8, -17.0))        # down-left diagonal
+        self.assertEqual(ty, cal.POSE_TOLERANCE_PITCHED_YAW_DEG)
+        self.assertEqual(tp, cal.POSE_TOLERANCE_DEG)       # pitch band unchanged
+        self.assertGreater(cal.POSE_TOLERANCE_PITCHED_YAW_DEG, cal.POSE_TOLERANCE_DEG)
+
+    def test_the_widened_yaw_rescues_a_drifted_diagonal_but_still_rejects_frontal(self):
+        target = (-19.8, -17.0)                            # down-left: display yaw must be negative
+        self.assertTrue(cal.pose_ok((-3.7, -16.0), target))   # measured reach that FAILED at the 12° band
+        self.assertFalse(cal.pose_ok((0.0, -16.0), target))   # a frontal (yaw 0) head is still rejected
+        self.assertFalse(cal.pose_ok((-3.7, 2.0), target))    # pitch still tight: not looking down → rejected
+
+    def test_coarse_base_still_widens_for_pitched(self):
+        ty, tp = cal.pose_tolerance((19.8, 10.0), cal.POSE_TOLERANCE_COARSE_DEG)
+        self.assertEqual(ty, cal.POSE_TOLERANCE_PITCHED_YAW_DEG)   # 18 > coarse 14
+        self.assertEqual(tp, cal.POSE_TOLERANCE_COARSE_DEG)
+
+
+class UpSaturation(unittest.TestCase):
+    """A low camera where the resting nose-ratio leaves no room to look up drops the up-ward poses."""
+
+    def test_threshold_separates_the_two_measured_sessions(self):
+        # measured: the session where 'up' worked rested at ~0.43; the one where it was unreachable ~0.28
+        self.assertFalse(cal.up_saturated(0.43))
+        self.assertTrue(cal.up_saturated(0.28))
+        self.assertFalse(cal.up_saturated(cal.UP_SATURATION_RATIO + 0.01))
+        self.assertTrue(cal.up_saturated(cal.UP_SATURATION_RATIO - 0.01))
+        self.assertFalse(cal.up_saturated(None))        # no measurement → never drop
+
+    def test_without_up_poses_drops_only_the_up_ward_directional_poses(self):
+        kept = cal.without_up_poses(cal.SETUP_POSES)
+        cues = [p[1] for p in kept]
+        self.assertNotIn("up", cues)
+        for c in ("centre", "down", "left", "right", "closer", "away"):
+            self.assertIn(c, cues)                      # down/horizontal/lean untouched
+        self.assertTrue(all(p[3][1] <= 0 or p[1] not in cal.DIRECTIONAL_CUES for p in kept))
+
+    def test_ring_drops_up_up_diagonals_and_keeps_down_diagonals(self):
+        kept = cal.without_up_poses(cal.RING_POSES)
+        cues = [p[1] for p in kept]
+        for c in ("up", "upleft", "upright"):
+            self.assertNotIn(c, cues)
+        for c in ("down", "downleft", "downright", "centre"):
+            self.assertIn(c, cues)
 
 
 class Apply(unittest.TestCase):
@@ -235,7 +290,7 @@ class BuildFromCaptures(unittest.TestCase):
     def test_folds_numbered_pass_into_base_label(self):
         from ward.engine.detect import fuse
         rng = np.random.default_rng(1)
-        poses = [("C/level", "centre", "", (0.0, 0.0)), ("C/level2", "light", "", (0.0, 0.0))]
+        poses = [("C/level", "centre", "", (0.0, 0.0)), ("C/level2", "centre", "", (0.0, 0.0))]
         caps = {}
         for pi in (0, 1):
             base = rng.normal(size=128); base /= np.linalg.norm(base)

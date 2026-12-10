@@ -10,9 +10,9 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from . import brightness, calibration, config, emitter as emitmod, policy as polmod, replay as replaymod, store as storemod
-from .capture import Capture, CaptureError, Frame
+from .capture import SYNC_TOLERANCE_MS, Capture, CaptureError, Frame
 from .detect import Box, Models, fuse
-from .liveness import Result, Vote, antispoof_cnn, cross_spectrum, motion, shadow
+from .liveness import Result, Vote, active_ir, antispoof_cnn, cross_spectrum, motion, shadow
 from .quality import BLOWN_P95, MIN_FACE_PX, Quality, measure
 
 
@@ -93,6 +93,11 @@ def log(outcome: Outcome) -> None:
 # that a STRONG liveness voter (shadow/cnn), not motion alone, should back the accept. Derived from
 # the attempt log, where motion-only carried 14% of accepts, many at ir > gate-0.03 (P4).
 STRONG_MARGIN = 0.03
+# A match this far INSIDE the deciding gate is "strong" — deep enough that the opt-in saturation
+# carve-out (liveness.accept_strong_when_saturated) will accept it even when IR saturation forced the
+# shadow voter to abstain. Must exceed STRONG_MARGIN so a near-gate match never qualifies. From the
+# attempt log, genuine post-reenroll IR distances median 0.27, p95 0.33 against a 0.33 gate.
+SAT_STRONG_MARGIN = 0.05
 
 # behaviour.record_dir saves each attempt's frame sets for offline replay/analysis, self-capped here.
 RECORD_CAP = 10
@@ -111,6 +116,7 @@ class Engine:
         self._cap = None
         self._emitter = None
         self._shadow_done = None
+        self._active_ir_done = None
 
     def say(self, msg: str) -> None:
         if self.verbose:
@@ -225,6 +231,7 @@ class Engine:
             return fail("camera", "; ".join(notes) or "no camera matches the enrolled spectra")
         primary = "ir" if "ir" in devices else "rgb"
         self._shadow_done = None
+        self._active_ir_done = None
         self._shadow_retries = 0
         self._reposition_said = False
         self._recorder = None
@@ -294,7 +301,7 @@ class Engine:
             deadline = min(hard, time.monotonic() + timing["window_ms"] / 1000)   # window starts now
             while time.monotonic() < deadline:
                 try:
-                    fs = cap.read_set()
+                    fs = cap.read_set(pair_drop=False)   # keep RGB even when it lags IR (shared-USB bus)
                 except CaptureError as e:
                     self.say(str(e)); camera_lost = str(e); break      # fail open: the password follows
                 if set(getattr(cap, "spectra", devices)) != set(devices):
@@ -302,6 +309,13 @@ class Engine:
                     primary = "ir" if "ir" in devices else primary
                     for s in devices:
                         obs.setdefault(s, [])
+                if not fs:
+                    continue
+                # pair_drop=False returns the newest companion (RGB) frame every round even when it is
+                # older than the fresh IR frame; latest() repeats it until a new one arrives. Drop those
+                # repeats by timestamp so obs holds each spectrum at its REAL rate (and _observe never
+                # re-embeds the same frame). IR is always fresh, so a set always carries a new IR frame.
+                fs = {s: fr for s, fr in fs.items() if not (obs.get(s) and obs[s][-1].frame.t == fr.t)}
                 if not fs:
                     continue
                 n_sets += 1
@@ -391,6 +405,12 @@ class Engine:
                 # recognised but liveness is holding: tell the user what would help
                 still = any(v.result == Result.ABSTAIN and v.voter == motion.NAME and "still" in v.reason for v in votes)
                 self.emit("hold", still=still, votes=votes)
+                # the motion voter needs the user to actually move, and the base window_ms is tuned for
+                # the fast accept — too short to see the "move your head" hint AND act on it. Once we have
+                # recognised the user but motion is holding on a still head, extend the window to the full
+                # hard budget so there is time to move and prove liveness (the password still follows at hard).
+                if still and deadline < hard:
+                    deadline = hard
                 if time.monotonic() > hard:
                     break
         finally:
@@ -640,6 +660,22 @@ class Engine:
         return passed or not present
 
     @staticmethod
+    def _saturated_strong_match(votes, deciding, deciding_gate) -> bool:
+        """Opt-in carve-out (liveness.accept_strong_when_saturated): on a fixed-emitter / no-exposure
+        module the IR face saturates at close range and the shadow voter ABSTAINS (a clipped face has
+        no headroom to read self-shadowing), zeroing the liveness vote and rejecting a genuine user.
+        Returns True only when ALL hold: the match is WELL inside the gate (<= gate - SAT_STRONG_MARGIN,
+        beyond the near-gate band), NO voter FAILed, NO voter PASSed, and the shadow voter's abstention
+        was specifically due to saturation. Never bypasses a FAIL, a PASS-less non-saturation hold, or a
+        near-gate match. Security trade-off: weaker anti-spoof on still, saturated IR frames."""
+        if deciding is None or deciding > deciding_gate - SAT_STRONG_MARGIN:
+            return False
+        if any(v.result in (Result.FAIL, Result.PASS) for v in votes):
+            return False
+        return any(v.voter == shadow.NAME and v.result == Result.ABSTAIN
+                   and "saturat" in v.reason.lower() for v in votes)
+
+    @staticmethod
     def _accept_votes(votes, required_votes, need_strong, require_when_available) -> bool:
         """The liveness vote decision (§7), the security-critical core of _decide: given the voters'
         votes, does liveness allow the accept? A FAIL always rejects; strict needs a STRONG_VOTERS PASS;
@@ -694,6 +730,13 @@ class Engine:
         low = self._low_confidence(primary, devices, dists.get(primary), deciding_gate, getattr(self, "_privileged", False))
         if ok and not self._spoof_backed(votes, low):
             ok = False
+        # Opt-in saturation carve-out (liveness.accept_strong_when_saturated, default off): recover a
+        # deeply-recognised genuine unlock that IR saturation would otherwise reject (see below).
+        if not ok and live.get("accept_strong_when_saturated") \
+                and self._saturated_strong_match(votes, dists.get(primary), deciding_gate):
+            ok = True
+            self.say(f"saturation carve-out: {primary}={dists.get(primary):.2f} ≪ gate {deciding_gate:.2f} "
+                     "and shadow abstained on a blown face — accepting (opt-in)")
         self.say("recognised " + " ".join(f"{k}={v:.2f}" for k, v in dists.items() if v is not None)
                  + " votes=" + ",".join(f"{v}({v.reason})" for v in votes) + f" → {'ACCEPT' if ok else 'hold'}")
         return ok, votes, dists
@@ -736,19 +779,69 @@ class Engine:
         self.say(f"shadow test: {self._shadow_done}({self._shadow_done.reason})")
         return self._shadow_done
 
+    @staticmethod
+    def _active_ir_enabled(live: dict) -> bool:
+        """Opt-in (default off): the active-IR challenge costs ~1 IR frame per step and drives the
+        LEDs, so it is enabled only when asked AND the toggle is fast enough (same bench gate as shadow)."""
+        if not live.get("active_ir", False):
+            return False
+        ms = int(live.get("shadow_toggle_ms", -1))
+        return 0 <= ms <= emitmod.SHADOW_MAX_LATENCY_MS
+
+    def _active_ir_vote(self, li) -> Vote:
+        """Random multi-frame emitter-modulation challenge (liveness/active_ir.py), cached per attempt
+        like the shadow test. A random ON/OFF pattern a replay cannot predict; a live face's IR
+        brightness tracks it."""
+        if self._active_ir_done is not None:
+            return self._active_ir_done
+        import random
+        from .liveness import ABSTAIN
+        em, cap = getattr(self, "_emitter", None), getattr(self, "_cap", None)
+        if em is None or not em.available or cap is None or li is None or li.box is None:
+            self._active_ir_done = ABSTAIN(active_ir.NAME, (em.error if em is not None and em.error else "challenge unavailable"))
+            return self._active_ir_done
+        steps = max(active_ir.MIN_STEPS, int(self.cfg["liveness"].get("active_ir_steps", 6) or 6))
+        while True:                                   # a random two-sided pattern a replay cannot pre-empt
+            pattern = [random.random() < 0.5 for _ in range(steps)]
+            if sum(pattern) >= active_ir.MIN_PER_STATE and steps - sum(pattern) >= active_ir.MIN_PER_STATE:
+                break
+        def read_gray():
+            fr = cap.read_one("ir", flush=1)
+            return None if fr is None else fr.gray
+        ms = int(self.cfg["liveness"].get("shadow_toggle_ms", 100) or 100)
+        settle = max(1, -(-ms // 33))
+        try:
+            grays = emitmod.modulation_sequence(em, read_gray, pattern, settle_frames=settle)
+        except Exception as e:
+            grays = None
+            em.error = str(e)
+        self._active_ir_done = active_ir.verdict(pattern, grays or [], li.box)
+        self.say(f"active-IR challenge: {self._active_ir_done}({self._active_ir_done.reason})")
+        return self._active_ir_done
+
     def _liveness(self, st, obs, devices, live) -> list[Vote]:
         votes: list[Vote] = []
         ir = obs.get("ir", []); rgb = obs.get("rgb", [])
         li = ir[-1] if ir else None
         lr = rgb[-1] if rgb else None
         if live["cross_spectrum"] and "ir" in devices and "rgb" in devices and li and lr:
-            votes.append(cross_spectrum.vote(
-                li.box, lr.box, li.dark, lr.dark, st.calib,
-                (li.frame.gray.shape[1], li.frame.gray.shape[0]), (lr.frame.gray.shape[1], lr.frame.gray.shape[0])))
+            # cross_spectrum compares the IR and RGB face boxes geometrically, so the two frames must be
+            # near-simultaneous. The auth loop now reads unpaired (pair_drop=False) so RGB is not starved
+            # on a shared-USB bus, which means li/lr can be far apart in time there — guard it here: a
+            # stale pair ABSTAINs rather than inventing a liveness signal from a box the user has left.
+            if abs(li.frame.t - lr.frame.t) * 1000 <= SYNC_TOLERANCE_MS:
+                votes.append(cross_spectrum.vote(
+                    li.box, lr.box, li.dark, lr.dark, st.calib,
+                    (li.frame.gray.shape[1], li.frame.gray.shape[0]), (lr.frame.gray.shape[1], lr.frame.gray.shape[0])))
+            else:
+                from .liveness import ABSTAIN
+                votes.append(ABSTAIN(cross_spectrum.NAME, f"no simultaneous IR/RGB pair ({abs(li.frame.t - lr.frame.t) * 1000:.0f} ms apart)"))
         if live["antispoof_cnn"] and "rgb" in devices and antispoof_cnn.available():
             votes.append(antispoof_cnn.vote_frames([(o.frame.rgb, o.box, o.dark) for o in rgb[-antispoof_cnn.MAX_FRAMES:]]))
         if self._shadow_enabled(live) and "ir" in devices:
             votes.append(self._shadow_vote(li))
+        if self._active_ir_enabled(live) and "ir" in devices:
+            votes.append(self._active_ir_vote(li))
         if live["motion"]:
             seq = [o for o in (ir if ir else rgb) if o.box is not None]
             if len(seq) >= 2:

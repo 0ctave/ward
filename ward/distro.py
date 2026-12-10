@@ -10,13 +10,17 @@ from __future__ import annotations
 
 PACKAGES = {
     "debian": {"cmd": "apt install", "opencv": "python3-opencv", "numpy": "python3-numpy", "dlib": "", "dlib-models": "",
-               "gtk": "python3-gi python3-gi-cairo gir1.2-adw-1", "gcc": "gcc libc6-dev"},
+               "gtk": "python3-gi python3-gi-cairo gir1.2-adw-1", "gcc": "gcc libc6-dev",
+               "libcamera": "python3-libcamera libcamera-ipa pipewire gstreamer1.0-libcamera gstreamer1.0-pipewire"},
     "fedora": {"cmd": "dnf install", "opencv": "python3-opencv", "numpy": "python3-numpy", "dlib": "", "dlib-models": "",
-               "gtk": "python3-gobject libadwaita", "gcc": "gcc"},
+               "gtk": "python3-gobject libadwaita", "gcc": "gcc",
+               "libcamera": "python3-libcamera libcamera-ipa pipewire gstreamer1-plugin-libcamera pipewire-gstreamer"},
     "arch": {"cmd": "pacman -S", "opencv": "python-opencv", "numpy": "python-numpy", "dlib": "", "dlib-models": "",
-             "gtk": "python-gobject python-cairo libadwaita", "gcc": "gcc"},
+             "gtk": "python-gobject python-cairo libadwaita", "gcc": "gcc",
+             "libcamera": "libcamera python-libcamera pipewire gst-plugin-pipewire"},
     "suse": {"cmd": "zypper install", "opencv": "python3-opencv", "numpy": "python3-numpy", "dlib": "python3-dlib", "dlib-models": "",
-             "gtk": "python3-gobject python3-gobject-cairo typelib-1_0-Adw-1", "gcc": "gcc"},
+             "gtk": "python3-gobject python3-gobject-cairo typelib-1_0-Adw-1", "gcc": "gcc",
+             "libcamera": "python3-libcamera libcamera pipewire gstreamer-plugins-libcamera"},
 }
 
 NOT_PACKAGED = {

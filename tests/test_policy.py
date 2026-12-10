@@ -25,12 +25,12 @@ def _cfg(**sec):
 class Presets(unittest.TestCase):
     def test_levels_resolve_and_only_tighten(self):
         cfg = _cfg(policy="balanced")
-        e = policy.effective(cfg, "sudo")
+        e = policy.effective(cfg, "login")   # login defaults to the base policy (sudo/polkit now default strict)
         self.assertEqual(e["level"], "balanced"); self.assertEqual(e["certainty"], 0.40); self.assertTrue(e["rgb_when_bright"])
         self.assertEqual(e["required_votes"], 2); self.assertTrue(e["learn"])
         self.assertFalse(e["whitened"])                                    # off by default (measured never to fire)
         on = _cfg(policy="balanced"); on["recognition"]["whitened"] = True
-        self.assertTrue(policy.effective(on, "sudo")["whitened"])          # still available as an opt-in
+        self.assertTrue(policy.effective(on, "login")["whitened"])         # still available as an opt-in
         e = policy.effective(_cfg(policy="strict"), "gdm-password")
         self.assertEqual(e["certainty"], 0.35); self.assertTrue(e["require_rgb_match"]); self.assertFalse(e["whitened"])
         self.assertTrue(e["need_strong_voter"]); self.assertFalse(e["learn"])
@@ -47,6 +47,24 @@ class Presets(unittest.TestCase):
         self.assertEqual(policy.level_for(cfg, "login"), "off"); self.assertTrue(policy.effective(cfg, "login")["off"])
         self.assertEqual(policy.level_for(cfg, "gdm-password"), "balanced")
         self.assertEqual(policy.level_for(_cfg(policy="bogus")), "balanced")
+
+    def test_sudo_and_polkit_default_to_strict(self):
+        # elevation is hardened by default: a strong liveness voter is required to sudo / authenticate a
+        # polkit prompt (tighter against a 2-D photo), while login / screen-unlock stay on the base policy.
+        cfg = _cfg(policy="balanced")      # no per-service overrides → stock defaults
+        self.assertEqual(policy.level_for(cfg, "sudo"), "strict")
+        self.assertEqual(policy.level_for(cfg, "polkit-1"), "strict")
+        self.assertTrue(policy.effective(cfg, "sudo")["need_strong_voter"])
+        self.assertEqual(policy.level_for(cfg, "login"), "balanced")
+        self.assertEqual(policy.level_for(cfg, "gdm-password"), "balanced")   # screen unlock
+        # still user-overridable in both directions
+        self.assertEqual(policy.level_for(_cfg(policy_sudo="balanced"), "sudo"), "balanced")
+
+    def test_active_ir_is_a_strong_and_spoof_voter(self):
+        # active_ir is a hardware-rooted challenge: it must satisfy strict's need_strong_voter and back
+        # the low-confidence spoof check, or enabling only active_ir+motion leaves no real anti-spoof.
+        self.assertIn("active_ir", policy.STRONG_VOTERS)
+        self.assertIn("active_ir", policy.SPOOF_VOTERS)
 
     def test_cosmic_greeter_is_a_login_service(self):
         # Pop!_OS / COSMIC greeter must map to the login policy (issue #30), like the other greeters

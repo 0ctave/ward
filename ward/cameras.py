@@ -188,7 +188,16 @@ def list_cameras(include_unusable: bool = False):
             # sensor behind a media controller (IPU6, rkisp…) that needs libcamera
             is_meta = _read(f"/sys/class/video4linux/{n}/index") not in ("", "0") or "metadata" in name.lower()
             if not is_meta and info.get("kind") in ("pci", "platform"):
-                bad.append(Unusable(path, name, f"{info['kind']} camera ({info.get('driver') or 'no driver'}) exposes no V4L2 capture format — needs libcamera/PipeWire, not supported yet"))
+                from .engine import libcamera_capture
+                drv = info.get("driver") or "no driver"
+                ipu6 = "ipu" in drv.lower()
+                if ipu6 and libcamera_capture.available():
+                    tail = "experimental libcamera backend is available — see docs/usage.md to enable it"
+                elif ipu6:
+                    tail = "install the libcamera stack (`ward doctor` lists the packages) for experimental support"
+                else:
+                    tail = "needs libcamera/PipeWire, not supported yet"
+                bad.append(Unusable(path, name, f"{info['kind']} camera ({drv}) exposes no V4L2 capture format — IPU6/MIPI sensor; {tail}"))
     return (cams, bad) if include_unusable else cams
 
 

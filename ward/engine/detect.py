@@ -102,8 +102,9 @@ class Models:
         self.detector_kind = detector
         self.max_height = max_height
         self.accel = accel
-        self.recogniser_kind = recogniser if recogniser in ("dlib", "arcface") else "dlib"
+        self.recogniser_kind = recogniser if recogniser in ("dlib", "arcface", "sface") else "dlib"
         self._arc = None
+        self._sface = None
         # no dlib: fail at the first dlib use (rec/sp5/sp68), not here — the detector, YuNet, ArcFace
         # and every replay path with a patched embedder work without it (portability: Arch/SUSE/Debian)
         self._hog = dlib.get_frontal_face_detector() if dlib is not None else None
@@ -159,16 +160,32 @@ class Models:
         return self._arc
 
     @property
+    def sface(self):
+        if self._sface is None:
+            from .. import hw
+            from . import recognise
+            self._sface = recognise.SFace(backend_target=hw.dnn_target(self.accel))
+        return self._sface
+
+    @property
     def recogniser_name(self) -> str:
         """Identity of the embedding space, recorded in the store (a change forces re-enrol)."""
         from . import recognise
-        return self.arc.store_name if self.recogniser_kind == "arcface" else recognise.DLIB_NAME
+        if self.recogniser_kind == "arcface":
+            return self.arc.store_name
+        if self.recogniser_kind == "sface":
+            return self.sface.store_name
+        return recognise.DLIB_NAME
 
     @property
     def distance_scale(self) -> float:
         """Raw embedding distance × this = dlib-equivalent units used by every config gate."""
         from . import recognise
-        return recognise.scale_factor(self.arc.radius) if self.recogniser_kind == "arcface" else 1.0
+        if self.recogniser_kind == "arcface":
+            return recognise.scale_factor(self.arc.radius)
+        if self.recogniser_kind == "sface":
+            return recognise.scale_factor(self.sface.radius)
+        return 1.0
 
     @property
     def has_dlib(self) -> bool:
@@ -187,8 +204,8 @@ class Models:
 
     def preload(self) -> None:
         """Load what `embed` will need, so the cost overlaps the camera open rather than the first face."""
-        if self.recogniser_kind == "arcface":
-            self.arc
+        if self.recogniser_kind in ("arcface", "sface"):
+            self.arc if self.recogniser_kind == "arcface" else self.sface
             if dlib is not None:
                 try:
                     self.sp5                          # only the fallback alignment (HOG/CNN boxes) needs it
@@ -305,6 +322,8 @@ class Models:
     def embed(self, rgb: np.ndarray, box: Box) -> np.ndarray:
         if self.recogniser_kind == "arcface":
             return self.arc.embed(rgb, self.points5(rgb, box))
+        if self.recogniser_kind == "sface":
+            return self.sface.embed(rgb, self.points5(rgb, box))
         shape = self.landmarks5(rgb, box)
         vec = np.asarray(self.rec.compute_face_descriptor(rgb, shape, 1), dtype=np.float64)
         return vec / (np.linalg.norm(vec) or 1.0)

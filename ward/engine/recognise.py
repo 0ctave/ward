@@ -12,6 +12,10 @@ Two backends behind one interface, chosen by `recognition.recogniser`:
   which is what a Windows-Hello-class false-accept target needs. Licence: insightface's code
   is MIT but the *model packs* are for non-commercial research use — hence not bundled;
   the installer shows the notice.
+- **sface** (opt-in, `ward recogniser install sface`): OpenCV-Zoo SFace, 128-d, run by the distro
+  OpenCV's own FaceRecognizerSF. Apache-2.0 — the one backend that could become the bundled default
+  without a licence caveat; for now it installs on demand like ArcFace. Radius provisional until the
+  lab calibrates it with an impostor subject.
 
 Distances: both backends return the Euclidean distance between L2-normalised embeddings,
 rescaled so that the backend's nominal same-person radius maps to dlib's 0.6. Every gate in
@@ -34,6 +38,7 @@ from . import config
 DLIB_NAME = "dlib_face_recognition_resnet_model_v1"
 ARCFACE_MODEL = config.ETC / "arcface.onnx"
 ARCFACE_INFO = config.ETC / "arcface.txt"          # which variant is installed
+SFACE_MODEL = config.ETC / "sface.onnx"
 DLIB_RADIUS = 0.6
 # Euclidean distance between unit vectors at the cosine similarity insightface treats as
 # "same person" for these packs (≈ 0.40): sqrt(2 − 2·0.40) ≈ 1.10. Provisional — calibrate in
@@ -43,6 +48,17 @@ DLIB_RADIUS = 0.6
 # dlib's 0.10 / 0.29 on the same frames; multi-frame fusion halves both. dlib's 68-landmark
 # alignment was worse for ArcFace (p95 0.78) and flip-averaging gained < 0.02, so neither is used.
 ARCFACE_RADIUS = 1.10
+
+# SFace (OpenCV Zoo, QMUL — Apache-2.0, so it CAN be bundled/used commercially, unlike the ArcFace
+# packs): 112×112 input, 128-d, ~6 ms on a laptop CPU via the distro OpenCV's own FaceRecognizerSF.
+# OpenCV's recommended same-person COSINE threshold is 0.363 → Euclidean between unit vectors there is
+# sqrt(2 − 2·0.363) ≈ 1.13. Provisional until the lab calibrates it with an impostor subject (as with
+# ArcFace). Pinned to an immutable opencv_zoo commit; the single ONNX is checksum-verified on install.
+SFACE_RADIUS = 1.13
+SFACE_URL = ("https://github.com/opencv/opencv_zoo/raw/ba91a3b91d00d76e86540d4013f944bd6b514e39/"
+             "models/face_recognition_sface/face_recognition_sface_2021dec.onnx")
+SFACE_SHA256 = "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79"
+SFACE_SIZE_MB = 37
 
 # Pinned model packs (insightface v0.7 release assets): zip sha256, member, member sha256.
 PACKS = {
@@ -108,6 +124,57 @@ class ArcFace:
 
     def embed(self, rgb: np.ndarray, pts: np.ndarray) -> np.ndarray:
         return self.embed_aligned(align(rgb, pts))
+
+
+def sface_available() -> bool:
+    return SFACE_MODEL.exists()
+
+
+class SFace:
+    """OpenCV-Zoo SFace via the distro OpenCV's built-in FaceRecognizerSF (correct preprocessing
+    guaranteed by OpenCV itself — no hand-rolled blob). Same 5-point template alignment as ArcFace."""
+    name = "sface"
+
+    def __init__(self, path: Path = SFACE_MODEL, backend_target: tuple[int, int] | None = None):
+        if not path.exists():
+            raise FileNotFoundError(f"{path} — run `sudo ward recogniser install sface`")
+        bid, tid = backend_target or (0, 0)
+        self.rec = cv2.FaceRecognizerSF.create(str(path), "", bid, tid)
+        self.dim = 128
+        self.radius = SFACE_RADIUS
+        self.store_name = "sface"
+
+    def embed_aligned(self, crop112: np.ndarray) -> np.ndarray:
+        vec = np.asarray(self.rec.feature(crop112), dtype=np.float64).reshape(-1)
+        return vec / (np.linalg.norm(vec) or 1.0)
+
+    def embed(self, rgb: np.ndarray, pts: np.ndarray) -> np.ndarray:
+        return self.embed_aligned(align(rgb, pts))
+
+
+def install_sface(fetch=None, say=print) -> Path:
+    """Download the pinned SFace ONNX, verify its sha256, write it to /etc/ward. `fetch(url) -> bytes`
+    can be injected (tests)."""
+    if fetch is None:
+        import urllib.request
+
+        def fetch(url: str) -> bytes:
+            with urllib.request.urlopen(url, timeout=120) as r:
+                return r.read()
+    say(f"downloading SFace ({SFACE_SIZE_MB} MB, Apache-2.0) from {SFACE_URL}")
+    data = fetch(SFACE_URL)
+    got = hashlib.sha256(data).hexdigest()
+    if got != SFACE_SHA256:
+        raise RuntimeError(f"checksum mismatch for SFace: {got} (expected {SFACE_SHA256})")
+    SFACE_MODEL.parent.mkdir(parents=True, exist_ok=True)
+    tmp = SFACE_MODEL.with_suffix(".onnx.tmp")
+    tmp.write_bytes(data)
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, SFACE_MODEL)
+    # load once to prove the distro OpenCV can run it
+    SFace(SFACE_MODEL).embed_aligned(np.zeros((112, 112, 3), np.uint8))
+    say(f"installed {SFACE_MODEL} (sha256 {got[:12]}…)")
+    return SFACE_MODEL
 
 
 def scale_factor(radius: float) -> float:

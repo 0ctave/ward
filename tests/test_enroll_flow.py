@@ -69,6 +69,41 @@ class RingStyle(unittest.TestCase):
         prev._draw_cue(cairo.Context(surf), 640, 360)          # must not raise
 
 
+class UpSaturation(unittest.TestCase):
+    """A low camera that can't see an up-tilt: the resting nose-ratio is below the floor, so the
+    up-ward poses are dropped for the enrol instead of leaving the user fighting an impossible pose."""
+
+    def test_saturated_camera_drops_up_poses_and_still_enrols(self):
+        w = World(); w.pitch_ratio = 0.27                 # measured 'up failed' session rested here
+        res, snaps, st = run_setup(w)
+        self.assertIsNotNone(res)
+        self.assertGreater(res["added"], 0)               # it still enrols from the reachable poses
+        self.assertIsNotNone(res["up_saturated"])
+        self.assertEqual(set(res["up_saturated"]["dropped"]), {"up"})   # SETUP_POSES has one up-ward pose
+        runs = [s for s in snaps if s.get("phase") == "run"]
+        self.assertNotIn("up", {s.get("cue") for s in runs})            # the up pose is never presented
+        self.assertIn("down", {s.get("cue") for s in runs})             # down (reachable) still runs
+        self.assertEqual(snaps[-1]["phase"], "done")
+
+    def test_ring_saturated_drops_up_and_up_diagonals(self):
+        w = World(); w.pitch_ratio = 0.27
+        res, snaps, st = run_setup(w, poses=cal.RING_POSES, style="ring")
+        self.assertEqual(set(res["up_saturated"]["dropped"]), {"up", "upleft", "upright"})
+        runs = [s for s in snaps if s.get("phase") == "run"]
+        cues = {s.get("cue") for s in runs}
+        self.assertFalse(cues & {"up", "upleft", "upright"})
+        self.assertTrue({"down", "downleft", "downright"} <= cues)      # down-ward segments kept
+        segs = runs[0]["ring_segs"]
+        self.assertEqual(len(segs), 5)                                  # 8 ring segments minus 3 up-ward
+        self.assertTrue(all(s[1] <= 0 for s in segs))                   # every remaining segment is level/down
+
+    def test_healthy_camera_keeps_every_pose(self):
+        w = World(); w.pitch_ratio = 0.45                 # measured 'up worked' session
+        res, snaps, st = run_setup(w)
+        self.assertIsNone(res["up_saturated"])
+        self.assertIn("up", {s.get("cue") for s in snaps if s.get("phase") == "run"})
+
+
 class Robustness(unittest.TestCase):
     def test_stepping_away_does_not_cost_poses(self):
         # A5: 40 s with no face during the first pass, then a cooperative user
@@ -207,11 +242,11 @@ class RgbCarries(unittest.TestCase):
 
 class Tolerance(unittest.TestCase):
     def test_level_head_is_not_look_up(self):
-        self.assertFalse(cal.pose_ok((0.0, 4.0), (0.0, 18.0)))     # level head is not look-up
-        self.assertTrue(cal.pose_ok((0.0, 12.0), (0.0, 18.0)))     # |6| <= 10
-        self.assertTrue(cal.pose_ok((0.0, 8.0), (0.0, 18.0)))      # |10| exactly reaches the 10° band
-        self.assertFalse(cal.pose_ok((0.0, 7.0), (0.0, 18.0)))     # |11| just outside
-        self.assertFalse(cal.pose_ok((0.0, -7.0), (0.0, -24.0)))   # |17| > 10
+        self.assertFalse(cal.pose_ok((0.0, 4.0), (0.0, 18.0)))     # |14| > 12: a level head is not look-up
+        self.assertTrue(cal.pose_ok((0.0, 12.0), (0.0, 18.0)))     # |6| <= 12
+        self.assertTrue(cal.pose_ok((0.0, 7.0), (0.0, 18.0)))      # |11| inside the 12° band
+        self.assertFalse(cal.pose_ok((0.0, 5.0), (0.0, 18.0)))     # |13| just outside the 12° band
+        self.assertFalse(cal.pose_ok((0.0, -7.0), (0.0, -24.0)))   # |17| > 12
         self.assertTrue(cal.pose_ok((-20.0, 0.0), (-28.0, 0.0)))   # the required ~20° turn counts
         self.assertTrue(cal.pose_ok((5.0, 0.0), (0.0, 0.0)))       # centre still accepts a level head
 

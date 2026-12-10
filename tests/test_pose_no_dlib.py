@@ -88,13 +88,13 @@ class CoarseArrivalBand(unittest.TestCase):
     def test_wider_band_accepts_a_pose_the_default_rejects(self):
         from ward.engine import calibration as cal
         target = (0.0, 0.0)
-        pose = (12.0, 0.0)                                  # 12° off: outside 10°, inside 14°
+        pose = (13.0, 0.0)                                  # 13° off: outside 12°, inside 14°
         self.assertFalse(cal.pose_ok(pose, target))                                 # default band
         self.assertTrue(cal.pose_ok(pose, target, cal.POSE_TOLERANCE_COARSE_DEG))   # coarse band
 
     def test_usable_rows_honours_the_tolerance(self):
         from ward.engine import calibration as cal
-        rows = [(0.9, None, [], "", (12.0, 0.0))]           # one sample tagged 12° off a directional pose
+        rows = [(0.9, None, [], "", (13.0, 0.0))]           # one sample tagged 13° off a directional pose
         self.assertEqual(len(cal.usable_rows(rows, (0.0, 0.0), "centre")), 0)
         self.assertEqual(len(cal.usable_rows(rows, (0.0, 0.0), "centre", cal.POSE_TOLERANCE_COARSE_DEG)), 1)
 

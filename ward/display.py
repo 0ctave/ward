@@ -211,7 +211,7 @@ def stream_out():
     return _stream_out
 
 
-def encode_snapshot(snap: dict, quality: int = 72) -> str:
+def encode_snapshot(snap: dict, quality: int = 40) -> str:   # 72→40: ~half the encode+decode cost, invisible on the small camera chip
     """One JSON line: the window's snapshot dict with the camera frame as a base64 JPEG."""
     import base64
     import json

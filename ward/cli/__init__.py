@@ -73,8 +73,8 @@ def main(argv=None) -> int:
     e.add_argument("--selfcheck", action="store_true", help="run the self-check without asking")
     e.add_argument("--guided", action="store_true", help="scripted 8-pose text flow instead of the window")
     e.add_argument("--classic", action="store_true", help="old free-move coverage-map registration + a separate calibration step")
-    e.add_argument("--style", choices=["guided", "ring"], default="guided",
-                   help="window enrol style: 'guided' sweep (default) or 'ring' (segmented coverage ring, fill the circle)")
+    e.add_argument("--style", choices=["guided", "ring"], default="ring",
+                   help="window enrol style: 'ring' (default) is the Face-ID-style scan — the coach shield mirrors your head inside a coverage ring you fill by roaming; 'guided' is the older fixed-pose sweep")
     e.add_argument("--identity", metavar="NAME", help="register another person on this login under NAME (any registered face unlocks)")
     e.add_argument("--add", metavar="CONDITION", help="short sweep that adds a condition to the existing models: glasses, headset, night, …")
     e.add_argument("--profile", action="store_true", help="print per-stage timings once a second (diagnose a laggy preview)")
@@ -124,7 +124,7 @@ def main(argv=None) -> int:
     asp.add_argument("action", choices=["status", "on", "off", "test"]); asp.add_argument("dir", nargs="?", default="")
     asp.set_defaults(fn=cmd_antispoof)
 
-    rg = sub.add_parser("recogniser", help="status | install [mbf|r50] | use dlib|arcface — the embedding network (root for install/use)")
+    rg = sub.add_parser("recogniser", help="status | install [mbf|r50|sface] | use dlib|arcface|sface — the embedding network (root for install/use)")
     rg.add_argument("action", choices=["status", "install", "use"]); rg.add_argument("variant", nargs="?", default="mbf")
     rg.add_argument("-y", "--yes", action="store_true"); rg.set_defaults(fn=cmd_recogniser)
 

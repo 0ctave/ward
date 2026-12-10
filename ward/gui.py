@@ -31,7 +31,10 @@ CELL_DONE = 2                 # samples of the primary spectrum that mark a cell
 SAMPLE_EVERY_MS = 120         # embeddings are computed at most this often
 MAX_TRACKS = 900              # landmark frames kept for the post-calibration (≈30 s)
 EMITTER_WINDOW = 8            # some firmwares light the IR LED on alternate frames (brightness ~3/~95); judge by the brightest of this many
-COL_TXT = (235, 235, 235)
+COL_TXT = (235, 235, 235)       # BGR, OpenCV/canvas fallback render only (the GTK path draws its own)
+COL_CUR = (230, 170, 60)        # current / active accent (blue)
+COL_OK = (90, 200, 120)         # satisfied / sampled (green)
+COL_REQ = (60, 180, 235)        # still required / inconclusive (amber)
 
 
 GuiUnavailable = disp.DisplayUnavailable
@@ -694,6 +697,19 @@ def guided_setup(st: Store, cap: Capture, models: Models, cams: dict, rec: dict,
     # are ring segments, placed by their display target; the hub (centre) and the lean/light tail are
     # not. Computed once; the per-frame snapshot says which segments are done and which is active.
     ring_mode = style == "ring"
+    # Up-ratio saturation (see calibration.UP_SATURATION_RATIO). On a RE-enrol with a stored neutral
+    # (and no personal 3-D model, whose PnP pitch doesn't saturate) we already know the resting ratio,
+    # so drop the unreachable up-ward poses before the ring/segment maps are built from `poses`. A
+    # FRESH enrol has no stored neutral — it measures the ratio during the intro and drops them in
+    # _finalize_neutral instead.
+    up_saturated_info = None
+    _stored_nr = st.calib.get("neutral_ratios") or {}
+    if st.calib.get("shape3d") is None and cal.up_saturated(_stored_nr.get("pitch")):
+        _kept = cal.without_up_poses(poses)
+        if len(_kept) < len(poses):
+            up_saturated_info = {"ratio": round(float(_stored_nr["pitch"]), 3),
+                                 "dropped": [p[1] for p in poses if p not in _kept]}
+            poses = _kept
     seg_idx = [i for i, p in enumerate(poses)
                if p[1] in cal.DIRECTIONAL_CUES and tuple(_target_display(p[3], sgn)) != (0.0, 0.0)]
     ring_segs = [list(_target_display(poses[i][3], sgn)) for i in seg_idx]
@@ -740,14 +756,40 @@ def guided_setup(st: Store, cap: Capture, models: Models, cams: dict, rec: dict,
     st_data = {"phase": "intro", "cancel": False, "done": None, "i": 0, "hits": 0, "started": None,
                "last_sample_t": 0.0, "lmfilter": posemod.LandmarkFilter(), "filter": posemod.PoseFilter(),
                "prev_box": None, "fps_t": time.monotonic(), "fps_n": 0, "fps": 0.0, "emit_t": 0.0,
-               "counted_t": 0.0, "ready_since": None, "intro_t0": None}
+               "counted_t": 0.0, "ready_since": None, "intro_t0": None,
+               "neutral": None, "neutral_samples": [], "neutral_ratio_samples": []}
+    # On a FRESH enrol (no stored neutral or personal 3-D model) the raw pose carries a per-user/camera
+    # bias — a low laptop camera reads a level head as "looking up" by ~15-20°, which makes the coach
+    # mismatch the head and the down poses unreachable. Measure the user's resting pose during the intro
+    # and re-centre every pose/target on it, exactly as the classic free-move path does.
+    measure_neutral = neutral is None and shape3d is None
+
+    def _finalize_neutral():
+        nonlocal poses, caps, seg_idx, ring_segs, centre_i, up_saturated_info
+        if st_data["neutral"] is None and st_data["neutral_samples"]:
+            ys = sorted(a for a, _ in st_data["neutral_samples"]); ps = sorted(b for _, b in st_data["neutral_samples"])
+            st_data["neutral"] = (ys[len(ys) // 2], ps[len(ps) // 2])
+            st.calib["pose_offset"] = [round(st_data["neutral"][0], 1), round(st_data["neutral"][1], 1)]
+            # Up-ratio saturation (see calibration.UP_SATURATION_RATIO): the resting nose-ratio just
+            # measured leaves no headroom to look up on this camera, so drop the up-ward poses and
+            # rebuild the segment maps from the shortened list (i is still 0 — the run hasn't started).
+            rr = [r for r in st_data["neutral_ratio_samples"] if r is not None]
+            if rr and cal.up_saturated(float(np.median(rr))):
+                kept = cal.without_up_poses(poses)
+                if len(kept) < len(poses):
+                    up_saturated_info = {"ratio": round(float(np.median(rr)), 3),
+                                         "dropped": [p[1] for p in poses if p not in kept]}
+                    poses = kept
+                    caps = {i: defaultdict(list) for i in range(len(poses))}
+                    seg_idx = [i for i, p in enumerate(poses)
+                               if p[1] in cal.DIRECTIONAL_CUES and tuple(_target_display(p[3], sgn)) != (0.0, 0.0)]
+                    ring_segs = [list(_target_display(poses[i][3], sgn)) for i in seg_idx]
+                    centre_i = next((i for i, p in enumerate(poses) if p[1] == "centre"), None)
     NEEDN = need or cal.NEED_FRAMES
     NEED_S = min(cal.RING_NEED_SAMPLES if ring_mode else cal.NEED_SAMPLES, NEEDN)   # ring pools the gate over more poses, so each holds fewer; tests pass a small `need`
     TIMEOUT = timeout or cal.PASS_TIMEOUT_S
 
     def satisfied(pose_disp, cue, face_w):
-        if cue == "light":
-            return True
         if cue == "closer":
             return face_w is not None and widths and face_w >= float(np.median(widths)) * 1.12
         if cue == "away":
@@ -772,6 +814,7 @@ def guided_setup(st: Store, cap: Capture, models: Models, cams: dict, rec: dict,
                 st_data["cancel"] = True
             elif k == disp.KEY_ENTER:
                 if st_data["phase"] == "intro":
+                    _finalize_neutral()                          # re-centre the scan on the user's neutral
                     st_data["phase"] = "run"; st_data["started"] = time.monotonic(); st_data["active"] = 0.0
                 elif st_data["phase"] == "done":
                     return None
@@ -829,9 +872,20 @@ def guided_setup(st: Store, cap: Capture, models: Models, cams: dict, rec: dict,
                 if br is not None:
                     from .engine.enroll import pair_offset
                     align_pairs.append(pair_offset(box, br, fr.gray.shape, fo.gray.shape))
+            # sample the resting pose while the user looks at the camera during the countdown → neutral
+            if measure_neutral and ready and not st_data.get("main") and box.w >= MIN_ENROLL_FACE_PX:
+                sbox = st_data["lmfilter"].smooth_box(box, now)
+                lm68n = st_data["lmfilter"](models.landmarks68(gray_n, sbox), now)
+                rawn = posemod.estimate(lm68n, w, h, shape3d=shape3d, neutral=neutral)
+                if rawn is not None:
+                    fn = st_data["filter"](rawn, now)
+                    st_data["neutral_samples"].append((fn.yaw, fn.pitch))
+                    # the raw nose pitch-ratio at rest → up-saturation test in _finalize_neutral
+                    st_data["neutral_ratio_samples"].append(posemod.ratios(lm68n, rawn.roll).get("pitch"))
             if ready and not st_data.get("main"):
                 st_data["ready_since"] = st_data["ready_since"] or now
                 if now - st_data["ready_since"] >= intro_wait:
+                    _finalize_neutral()                          # re-centre the scan on the user's neutral
                     st_data["phase"] = "run"; st_data["started"] = now; st_data["active"] = 0.0
             else:
                 # the glasses sweep never starts by itself: frames without glasses would be
@@ -855,6 +909,8 @@ def guided_setup(st: Store, cap: Capture, models: Models, cams: dict, rec: dict,
                 filt = st_data["filter"](raw, now)
                 if shape3d is not None:
                     filt = posemod.Pose(filt.yaw - offset[0], filt.pitch - offset[1], filt.roll)
+                elif st_data["neutral"] is not None:             # fresh enrol: re-centre on the measured neutral
+                    filt = posemod.Pose(filt.yaw - st_data["neutral"][0], filt.pitch - st_data["neutral"][1], filt.roll)
                 pose_disp = (sgn * filt.yaw, filt.pitch)
             if st_data["i"] == 0 and not st_data.get("main"):
                 widths.append(face_w)
@@ -925,12 +981,8 @@ def guided_setup(st: Store, cap: Capture, models: Models, cams: dict, rec: dict,
         # the sampler yields one every ~0.3–0.7 s, so 20 on-target frames (~0.7 s) left most
         # directional poses with < 3 samples once transition frames stopped counting
         got = max([len(cal.usable_rows(rows, target, cue, pose_tol)) for rows in caps[st_data["i"]].values()] or [0])
-        if cue == "light":                                # time to actually change the light, then samples
-            progress = min(1.0, elapsed / cal.LIGHT_PASS_MIN_S, got / NEED_S)
-            done = elapsed >= cal.LIGHT_PASS_MIN_S and got >= NEED_S
-        else:
-            progress = min(1.0, st_data["hits"] / NEEDN, got / NEED_S)
-            done = st_data["hits"] >= NEEDN and got >= NEED_S
+        progress = min(1.0, st_data["hits"] / NEEDN, got / NEED_S)
+        done = st_data["hits"] >= NEEDN and got >= NEED_S
         base.update({"phase": "run", "index": st_data["i"], "total": len(poses), "key": cue, "text": text,
                      "cue": cue, "pose": pose_disp, "target": _target_display(target, sgn), "progress": progress,
                      "ok": ok, "hits": st_data["hits"], "need": NEEDN, "elapsed": elapsed,
@@ -1020,6 +1072,11 @@ def guided_setup(st: Store, cap: Capture, models: Models, cams: dict, rec: dict,
                            "summary": (f"{failed[:1].upper() + failed[1:]}. Your previous enrolment is unchanged — try again in better light, facing the camera." if failed and not ok else
                                        "No pose produced a model — your previous enrolment is unchanged." if not ok else
                                        _setup_summary(res, added, missed, ir="ir" in cap.spectra, condition=condition))}
+        if up_saturated_info and ok:
+            st_data["done"]["summary"] += (
+                "\nYour camera sits low, so looking up couldn't be measured — "
+                f"skipped the up-ward pose(s) this time. Raising the laptop or sitting up a little lets them enrol.")
+            st_data["done"]["up_saturated"] = up_saturated_info
         st_data["phase"] = "done"
         st_data["offer_glasses"] = not condition and ok
         st_data["done"]["offer_glasses"] = st_data["offer_glasses"]
@@ -1039,7 +1096,8 @@ def guided_setup(st: Store, cap: Capture, models: Models, cams: dict, rec: dict,
             return None
         # cancelled during the optional glasses sweep: the finished main enrolment still stands
         return {"result": main["result"], "added": main["added"], "failed": ""}
-    return {"result": st_data.get("result"), "added": st_data.get("added", 0), "failed": st_data.get("failed", "")}
+    return {"result": st_data.get("result"), "added": st_data.get("added", 0), "failed": st_data.get("failed", ""),
+            "up_saturated": up_saturated_info}
 
 
 def ring_setup(st: Store, cap: Capture, models: Models, cams: dict, rec: dict, mirror: bool = True,
@@ -1060,9 +1118,7 @@ def _target_display(target, sgn):
 DONE_AUTOCLOSE_S = 12.0
 KEY_GLASSES = "glasses"                # the done card's "I wear glasses" button
 CONDITION_INTRO = {"glasses": "Put your glasses on, then press Start", "headset": "Put your headset on, then press Start"}
-MAIN_INTRO = ("Ward will learn your face.\n"
-              "Copy the coach — match each pose it shows and hold for a moment "
-              "— about 15 seconds.\nYour password always works; this just adds your face.")
+MAIN_INTRO = "Copy the coach — match each pose it shows.\nAbout 15 seconds; your password always works."
 
 
 def _setup_summary(res, added, missed=(), ir: bool = False, condition: str = ""):
