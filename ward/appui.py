@@ -100,7 +100,11 @@ class Preview(Gtk.Overlay):
     """Camera picture with a soft rounded face outline drawn on top."""
 
     def __init__(self, width: int, height: int):
-        super().__init__()
+        super().__init__(accessible_role=Gtk.AccessibleRole.IMG)
+        try:
+            self.update_property([Gtk.AccessibleProperty.LABEL], ["Camera preview"])
+        except Exception:
+            pass
         self.w, self.h = width, height
         self.picture = Gtk.Picture()
         self.picture.set_content_fit(Gtk.ContentFit.COVER)
@@ -205,9 +209,15 @@ class CoachView(Gtk.DrawingArea):
     from libadwaita at realize. Driven by `set_pose(yaw, pitch, cue, progress, ok)` each frame."""
 
     def __init__(self, width: int, height: int):
-        super().__init__()
+        super().__init__(accessible_role=Gtk.AccessibleRole.IMG)
         self.set_size_request(width, height)
         self.set_draw_func(self._draw)
+        # All enrolment guidance is drawn in pixels; give the widget a name so assistive tech can at
+        # least identify it, and the window announces the live instruction through it (see _say).
+        try:
+            self.update_property([Gtk.AccessibleProperty.LABEL], ["Enrolment guidance"])
+        except Exception:
+            pass
         self.accent = (0.21, 0.52, 0.89)
         self.dark = True
         self.yaw = self.pitch = 0.0                   # the DISPLAYED angle (eased toward the target)
@@ -584,13 +594,24 @@ class _Shell:
     def _on_key(self, _c, keyval, _code, _state) -> bool:
         if os.environ.get("WARD_DEBUG"):
             print(f"[ui] key {Gdk.keyval_name(keyval)} after {time.monotonic() - self._t_open:.2f}s", flush=True)
+        # Esc always cancels — even while a field has focus. For the rest: only CLAIM the key (return
+        # True, stopping propagation) when it is one of our window shortcuts AND focus is not in a text
+        # field; otherwise return False so Tab / arrows / Space / typing reach the focused control.
+        # Returning True unconditionally (the old behaviour) trapped the keyboard: Tab never moved
+        # focus and the lab's subject entry could not be typed into (a11y / keyboard-only users stuck).
+        if keyval == Gdk.KEY_Escape:
+            self._keys.put(KEY_ESC)
+            return True
+        focus = self.win.get_focus()
+        if isinstance(focus, (Gtk.Editable, Gtk.Text)):   # typing in an entry: hands off everything but Esc
+            return False
         if keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter):
             self._keys.put(KEY_ENTER)
-        elif keyval == Gdk.KEY_Escape:
-            self._keys.put(KEY_ESC)
-        elif keyval in (Gdk.KEY_q, Gdk.KEY_Q):
+            return True
+        if keyval in (Gdk.KEY_q, Gdk.KEY_Q):
             self._keys.put(KEY_Q)
-        return True
+            return True
+        return False
 
     def keys(self) -> list[str]:
         out = []
@@ -1265,6 +1286,23 @@ class CalibrateWindow(_Shell):
         except Exception:
             pass
 
+    def _say(self, text: str) -> None:
+        """Speak the live guidance to assistive tech. All of it is drawn in pixels (the coach) or sits in
+        overlay labels that are never in the focus order, so a screen-reader user would otherwise get
+        nothing during enrolment — a credential-setup flow. Deduped so only real changes are announced,
+        never every frame. Fail-soft and version-soft (announce() is GTK 4.14+)."""
+        text = " ".join((text or "").split())
+        if not text or text == getattr(self, "_said", None):
+            return
+        self._said = text
+        try:
+            self.coach.announce(text, Gtk.AccessibleAnnouncementPriority.MEDIUM)   # GTK 4.14+
+        except Exception:
+            try:
+                self.coach.update_property([Gtk.AccessibleProperty.DESCRIPTION], [text])
+            except Exception:
+                pass
+
     def _ensure_dots(self, n: int) -> None:
         if len(self._dot_widgets) == n:
             return
@@ -1326,6 +1364,7 @@ class CalibrateWindow(_Shell):
                     _set_pill(self.pill_over, "Sit in front of the camera", "warn")
                 else:
                     _set_pill(self.pill_over, "Looking for you", "")
+                self._say(self.word.get_label())
                 return False
             if phase == "done":
                 self.preview.set_cue(None, False, 0.0)
@@ -1337,6 +1376,7 @@ class CalibrateWindow(_Shell):
                     _set_pill(self.pill_over, f"\u2713 Done · closing in {left:.0f}" if left else "\u2713 Done", "ok")
                 else:
                     _set_pill(self.pill_over, "Nothing saved", "bad")
+                self._say(f"{self.word.get_label()}. {s.get('summary', '')}")
                 return False
             if s.get("pass_done"):
                 self._pass_done_t = time.monotonic()
@@ -1387,6 +1427,10 @@ class CalibrateWindow(_Shell):
                 self.pill_over.set_visible(True); _set_pill(self.pill_over, "Looking for you", "")
             else:
                 self.pill_over.set_visible(False)
+            ann = ([f"Step {i + 1} of {n}"] if n else []) + [self.word.get_label()]
+            if self.pill_over.get_visible() and self.pill_over.get_text():
+                ann.append(self.pill_over.get_text())
+            self._say(". ".join(a for a in ann if a))
         finally:
             self._pending = False
         return False
