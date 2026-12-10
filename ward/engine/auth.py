@@ -653,11 +653,15 @@ class Engine:
 
     def _decide(self, st, obs, primary, devices, rec, live):
         """None = not enough evidence yet; else (accepted, votes, dists)."""
-        dists = self._best_dists(st, obs, rec)
-        if dists.get(primary) is None:
-            return None
+        # Fuse ONCE per spectrum (this runs every frame-set over a growing obs list) and derive the
+        # distances from the same fused vector — _best_dists used to re-fuse here, doubling the sort+fuse
+        # on the hot path. `samples` still captures the per-frame evidence the learner needs.
         samples: dict[str, list] = {s: [] for s in obs}
         fused = {s: self._fused(obs[s], rec["fusion_frames"], samples[s]) for s in obs}
+        dists = {s: st.min_distance(fused[s], s)[0] if fused[s] is not None and st.by_spectrum(s) else None
+                 for s in obs}
+        if dists.get(primary) is None:
+            return None
         self._last_samples = samples
         self._last_who = st.nearest(fused[primary], primary)[1] if fused.get(primary) is not None else None
         # Store-dependent step: fetch the whitened distance/threshold per spectrum (for _last_w and
