@@ -1,1 +1,0 @@
-- NixOS: ward now ships a flake module and package — `services.ward.enable = true;` installs it, runs the resident engine, and wires PAM declaratively via `security.pam.services` (fail-open), instead of hand-rolling a derivation.

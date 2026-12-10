@@ -1,1 +1,0 @@
-- The enrolment coach now honours the desktop **“reduce animations”** preference — it snaps between poses and drops the idle pulse/throb/breathe instead of easing — and marks each covered direction on the coverage ring with a **solid node (a shape cue)**, so progress no longer depends on the green-vs-accent colour difference alone (legible to colour-blind users and in greyscale).

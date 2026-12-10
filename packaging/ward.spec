@@ -6,7 +6,7 @@
 %global debug_package %{nil}
 
 Name:           ward
-Version:        0.13.0
+Version:        0.14.0
 Release:        1%{?dist}
 Summary:        Reliable face unlock for login, sudo and polkit
 License:        MIT
@@ -85,6 +85,9 @@ fi
 %dir %attr(0700,root,root) %{_sysconfdir}/ward/models
 
 %changelog
+* Thu Dec 10 2026 octave <0ctave@users.noreply.github.com> - 0.14.0-1
+- see CHANGELOG.md
+
 * Thu Dec 10 2026 octave <0ctave@users.noreply.github.com> - 0.13.0-1
 - see CHANGELOG.md
 

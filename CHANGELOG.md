@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.14.0 — 2026-12-10
+
+### Added
+- Pre-warm on lock (roadmap R5): the daemon watches logind and opens the cameras + lights the IR emitter while the screen is locked, so an unlock reuses an already-exposed frame instead of waiting ~0.5–2 s for the camera to open. Released after 20 s idle; fail-open (no gdbus / open failure falls back to the attempt opening its own cameras); gated by `timing.prewarm_on_lock` (on by default). The greeter lock-signal match is unverified on hardware yet, so the win is not yet measured end-to-end.
+- The enrolment coach now honours the desktop **“reduce animations”** preference — it snaps between poses and drops the idle pulse/throb/breathe instead of easing — and marks each covered direction on the coverage ring with a **solid node (a shape cue)**, so progress no longer depends on the green-vs-accent colour difference alone (legible to colour-blind users and in greyscale).
+
+### Changed
+- The manager window now uses an adaptive libadwaita layout — a navigation split view with a collapsing sidebar and a per-page title in the header (it used to read “Ward” on every page). The setup wizard and the in-app camera flow lock the sidebar and Refresh while they run, so a stray click can't abandon them. Falls back to the classic layout on libadwaita < 1.4 (Ubuntu 22.04, Debian 12).
+
+### Fixed
+- Enrolment and the lab window are now usable from the keyboard: Tab moves focus and arrow keys, Space and typing reach the controls — the window key handler used to swallow every key, so the lab's subject field could not be typed into and nothing was focusable. Esc still cancels and Enter still confirms.
+- Screen readers now follow the enrolment flow. The coach and camera-preview widgets carry accessible names, and each change of guidance ("Turn left", "Hold still", "Step 2 of 8", "Done") is announced — previously all of it was drawn in pixels or in overlay labels that were never in the focus order, so an assistive-tech user got nothing during this credential-setup step.
+
+### Packaging
+- NixOS: ward now ships a flake module and package — `services.ward.enable = true;` installs it, runs the resident engine, and wires PAM declaratively via `security.pam.services` (fail-open), instead of hand-rolling a derivation.
+
 ## 0.13.0 — 2026-12-10
 
 ### Added
