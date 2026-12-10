@@ -346,13 +346,47 @@ class PamTests(unittest.TestCase):
         self.assertEqual(pam.render_enabled(fixed, native=True), fixed)        # idempotent
 
     def test_status_ignores_commented_howdy(self):
-        import os, tempfile
-        f = tempfile.NamedTemporaryFile("w", delete=False, suffix=".pam"); f.write("#auth\t[success=3 default=ignore]\tpam_howdy.so\nauth\trequired\tpam_unix.so\n"); f.close()
-        old = pam.COMMON_AUTH; pam.COMMON_AUTH = pam.Path(f.name)
+        import shutil
+        d = tempfile.mkdtemp(prefix="ward-pam-")
+        f = pam.Path(d) / "common-auth"          # a shared-stack name: the per-service scan skips it
+        f.write_text("#auth\t[success=3 default=ignore]\tpam_howdy.so\nauth\trequired\tpam_unix.so\n")
+        old = pam.COMMON_AUTH; pam.COMMON_AUTH = f
         try:
             self.assertFalse(pam.status()["howdy"]); self.assertFalse(pam.status()["enabled"])
         finally:
-            pam.COMMON_AUTH = old; os.unlink(f.name)
+            pam.COMMON_AUTH = old; shutil.rmtree(d, ignore_errors=True)
+
+
+class PamDeclarativeTests(unittest.TestCase):
+    """Per-service / declarative wiring (NixOS security.pam.services): ward is in /etc/pam.d/sudo,
+    login, … via the OS config, with NO common-auth/system-auth. status() must see that and report
+    enabled, instead of the old false-negative that told the user to run `ward pam enable` (which
+    can't edit a read-only /nix/store PAM file)."""
+
+    def test_detects_native_wiring_in_service_files(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            (d / "sudo").write_text("auth\t[success=ok default=2]\t/nix/store/x/lib/security/pam_ward.so "
+                                    "helper=/nix/store/x/bin/ward-auth\nauth\tsufficient\tpam_unix.so\n")
+            (d / "login").write_text("auth\t[success=ok default=2]\t/nix/store/x/lib/security/pam_ward.so\n")
+            (d / "other").write_text("auth\tsufficient\tpam_unix.so\n")   # unrelated service: ignored
+            svc = pam._service_wiring(d)
+            self.assertEqual(sorted(s for s, _ in svc), ["login", "sudo"])
+            self.assertTrue(all("pam_ward.so" in ln for _s, ln in svc))
+
+    def test_ignores_shared_stack_commented_and_backups(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            (d / "system-auth").write_text("auth\tsufficient\tpam_ward.so\n")      # the shared stack, not per-service
+            (d / "sudo.ward-bak").write_text("auth\tsufficient\tpam_ward.so\n")    # our own backup
+            (d / "sudo").write_text("# auth sufficient pam_ward.so (disabled)\nauth\tsufficient\tpam_unix.so\n")
+            self.assertEqual(pam._service_wiring(d), [])
+
+    def test_missing_pamd_is_safe(self):
+        self.assertEqual(pam._service_wiring(Path("/nonexistent/pam.d")), [])
+
+    def test_has_shared_stack_returns_bool(self):
+        self.assertIsInstance(pam.has_shared_stack(), bool)
 
 
 class PamPortability(unittest.TestCase):

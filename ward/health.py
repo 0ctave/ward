@@ -210,6 +210,9 @@ def collect(user: str | None = None, cfg: dict | None = None, probe_cameras: boo
             pass
         except storemod.StoreError:
             pass
+    elif not pammod.has_shared_stack():
+        sec.items.append(Item("fail", "face unlock not wired into PAM — this system has no shared auth stack (e.g. NixOS); "
+                                      "enable it in your OS config (NixOS: the ward module / security.pam.services), not `ward pam enable`"))
     else:
         sec.items.append(Item("fail", "face unlock NOT enabled in PAM", ["pam", "enable"], "Enable"))
     if ps.get("howdy"):
