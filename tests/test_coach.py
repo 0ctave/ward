@@ -72,6 +72,39 @@ class Coach(unittest.TestCase):
         # the confirm colour is fixed green regardless of the accent
         self.assertEqual(coach.GREEN, (0.18, 0.76, 0.42))
 
+    def test_reduce_motion_freezes_time(self):
+        # with reduce_motion the frame must not depend on t (no pulse/throb/breathe); without it, it does
+        a = _render(cue="centre", t=0.0, reduce_motion=True)
+        b = _render(cue="centre", t=5.0, reduce_motion=True)
+        self.assertEqual(bytes(a.get_data()), bytes(b.get_data()))
+        c = _render(cue="centre", t=0.0)
+        d = _render(cue="centre", t=5.0)
+        self.assertNotEqual(bytes(c.get_data()), bytes(d.get_data()))
+
+    def test_covered_segment_marked_by_a_node(self):
+        # a covered direction gets a solid node (a SHAPE cue), not green alone — so a done segment's
+        # node point is strongly green+opaque, far more than the faint to-do arc at the same spot
+        import math
+        W, H = 240, 300
+        segs = [(0, 24), (28, 0), (0, -24), (-28, 0)]
+        hw = min(W, H) * 0.19
+        cx, cy, R = W * 0.5, H * 0.52, hw * 1.62
+        ang = math.atan2(-segs[0][1], segs[0][0])          # the first segment's screen angle
+        nx, ny = int(cx + math.cos(ang) * R), int(cy + math.sin(ang) * R)
+
+        def green_at(ring):                                # sum of green·alpha in an 11×11 box at the node
+            buf = _render(ring=ring).get_data()
+            tot = 0
+            for yy in range(ny - 5, ny + 6):
+                for xx in range(nx - 5, nx + 6):
+                    o = (yy * W + xx) * 4
+                    tot += buf[o + 1] * buf[o + 3]         # ARGB32 is BGRA little-endian: G=byte1, A=byte3
+            return tot
+
+        done = green_at({"segs": segs, "done": [True, False, False, False], "active": None})
+        todo = green_at({"segs": segs, "done": [False] * 4, "active": None})
+        self.assertGreater(done, todo * 2 + 1000)
+
 
 if __name__ == "__main__":
     unittest.main()

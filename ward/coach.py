@@ -93,6 +93,13 @@ def _coverage_ring(cr, cx, cy, R, ring, accent, pulse, pops=None) -> None:
             cr.arc(cx, cy, R, a0 - 0.02, a1 + 0.02); cr.stroke()
         cr.set_source_rgba(*col, alpha); cr.set_line_width(lw)
         cr.arc(cx, cy, R, a0, a1); cr.stroke()
+        if k < len(done) and done[k] and k != active:
+            # non-colour cue: a solid node marks a COVERED direction, so "done vs to-do" reads as a
+            # SHAPE difference (filled disc vs thin arc), not green-vs-accent alone — legible to a
+            # colour-blind user and in greyscale.
+            mx, my = cx + math.cos(ang) * R, cy + math.sin(ang) * R
+            cr.set_source_rgba(*GREEN, 0.98)
+            cr.arc(mx, my, max(2.4, lw * 0.95), 0, 2 * math.pi); cr.fill()
     # segment-complete pop: a thin arc bursts outward as the segment turns green (feels earned)
     for pi, age in (pops or ()):
         if 0 <= pi < len(segs) and 0.0 <= age < 0.5:
@@ -105,7 +112,7 @@ def draw(cr, W: int, H: int, *, yaw: float = 0.0, pitch: float = 0.0, cue: str =
          progress: float = 0.0, ok: bool = False, accent=(0.21, 0.52, 0.89),
          dark: bool = True, t: float = 0.0, ring=None, lean_scale: float | None = None,
          done_all: bool = False, pops=None, check_age: float | None = None,
-         blink: float = 0.0, bob: float = 0.0, glance=(0.0, 0.0)) -> None:
+         blink: float = 0.0, bob: float = 0.0, glance=(0.0, 0.0), reduce_motion: bool = False) -> None:
     """Render one coach frame into `cr` (sized W×H). All geometry is placed in device space via the
     two mappers below, so line widths stay crisp regardless of the pose scaling.
 
@@ -114,8 +121,12 @@ def draw(cr, W: int, H: int, *, yaw: float = 0.0, pitch: float = 0.0, cue: str =
     arrow pointing at the next uncovered direction. Without `ring`, `yaw`/`pitch` are a demonstrated
     target and the classic hold-ring + cue arrows are drawn."""
     panel, edge, glow = palette(accent, dark)
-    pulse = 0.5 + 0.5 * math.sin(t * 3.0)
-    throb = 1.0 + 0.12 * (0.5 + 0.5 * math.sin(t * 3.9))
+    if reduce_motion:                       # honour "reduce animations": freeze every time-driven motion
+        blink = bob = 0.0
+        pops = None
+        check_age = None
+    pulse = 0.5 if reduce_motion else 0.5 + 0.5 * math.sin(t * 3.0)
+    throb = 1.0 if reduce_motion else 1.0 + 0.12 * (0.5 + 0.5 * math.sin(t * 3.9))
 
     # Lean (closer/away) = DEPTH: the head mirrors the user's real distance. lean_scale is the live
     # face-width ratio (1.0 = baseline), so leaning in grows the shield and leaning back shrinks it — the
@@ -125,7 +136,7 @@ def draw(cr, W: int, H: int, *, yaw: float = 0.0, pitch: float = 0.0, cue: str =
     else:
         lean = 1.1 if cue == "closer" else (0.9 if cue == "away" else 1.0)
     # breathing idle: the head gently scales while waiting at the hub, so it feels alive (not frozen)
-    breathe = 1.0 + 0.015 * math.sin(t * 2.2) if (cue == "centre" and ring is not None and not ok) else 1.0
+    breathe = 1.0 + 0.015 * math.sin(t * 2.2) if (not reduce_motion and cue == "centre" and ring is not None and not ok) else 1.0
     hw = min(W, H) * 0.19 * breathe            # head half-width in device px
     k = hw / 56.0 * lean                       # mock-units → device scale
     cx, cy = W * 0.5, H * 0.52                  # a touch low: leaves the top band for the word label
