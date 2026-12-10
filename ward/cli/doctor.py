@@ -292,7 +292,12 @@ def cmd_doctor(args) -> int:
         ui.warn(f"ward-auth line in {ps['file']} is from an older version (no stdout/seteuid): no on-screen feedback")
         ui.tip("sudo ward pam enable   (upgrades the line in place)"); problems += 1
     elif ps["enabled"]:
-        ui.ok(f"ward is enabled in {ps['file']} via " + ("the native module pam_ward.so (messages + keyring token)" if ps.get("native") else "pam_exec (with on-screen feedback)"))
+        where = ("login, sudo, polkit (" + ", ".join(ps.get("services") or []) + ")") if ps.get("declarative") else ps["file"]
+        ui.ok(f"ward is enabled for {where} via " + ("the native module pam_ward.so (messages + keyring token)" if ps.get("native") else "pam_exec (with on-screen feedback)"))
+    elif not pammod.has_shared_stack():
+        ui.warn("ward not wired into PAM — this system has no shared auth stack (e.g. NixOS)")
+        ui.tip("enable it in your OS config (NixOS: the ward module / security.pam.services), not `ward pam enable`")
+        problems += 1
     else:
         ui.warn("ward-auth not enabled in PAM — authentication never calls the engine"); ui.tip("sudo ward pam enable")
         problems += 1

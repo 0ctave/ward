@@ -79,13 +79,22 @@ def _native_line(skip: int) -> str:
 def status() -> dict:
     text = COMMON_AUTH.read_text() if COMMON_AUTH.exists() else ""
     mine = [ln for ln in text.splitlines() if "ward-auth" in ln or "pam_ward.so" in ln]
-    native = [ln for ln in mine if "pam_ward.so" in ln]
+    # No line in the shared stack? Look for a declarative / per-service wiring (NixOS's
+    # security.pam.services, or a hand-added line in /etc/pam.d/sudo) so doctor and the app don't
+    # report "NOT enabled" when a face unlock is in fact wired per service. Skipped under the test
+    # override (WARD_PAM_FILE) so the suite controls exactly one file. (issue: NixOS false-negative)
+    svc = [] if (mine or os.environ.get("WARD_PAM_FILE")) else _service_wiring(COMMON_AUTH.parent)
+    svc_lines = [ln for _s, ln in svc]
+    allmine = mine + svc_lines
+    native = [ln for ln in allmine if "pam_ward.so" in ln]
     return {
         "file": str(COMMON_AUTH),
         "manager": manager(),
-        "enabled": bool(mine),
+        "enabled": bool(allmine),
         "native": bool(native),
-        "current": bool(mine) and (bool(native) or all("seteuid" in ln and "stdout" in ln for ln in mine)),   # else `enable` upgrades it
+        "declarative": bool(svc_lines) and not mine,          # wired per-service, not via a shared stack
+        "services": sorted({s for s, _ in svc}),
+        "current": bool(allmine) and (bool(native) or all("seteuid" in ln and "stdout" in ln for ln in allmine)),
         "howdy": any("pam_howdy" in ln and not ln.lstrip().startswith("#") for ln in text.splitlines()),   # active lines only
         "backup": BACKUP.exists(),
     }
@@ -93,6 +102,41 @@ def status() -> dict:
 
 def _is_ours(ln: str) -> bool:
     return "ward-auth" in ln or "pam_ward.so" in ln
+
+
+def has_shared_stack() -> bool:
+    """True when this distro has a shared auth stack (common-auth / system-auth) that `ward pam
+    enable` can edit. False where PAM is per-service and declarative (NixOS): there the ward line is
+    wired into each service file by the OS config, and `ward pam enable` can't (and must not) edit it."""
+    return any(p.exists() for p in CANDIDATES)
+
+
+_SHARED_NAMES = {"common-auth", "common-auth-pc", "common-auth-ac", "system-auth", "system-auth-ac"}
+
+
+def _service_wiring(pamd: Path | None = None) -> list[tuple[str, str]]:
+    """(service, line) for every active ward auth line found in a per-service /etc/pam.d file (not
+    the shared stack). Catches a declarative wiring (NixOS security.pam.services, or a hand-added
+    sudo/login line) that reading common-auth/system-auth alone would miss."""
+    pamd = pamd or Path(os.environ.get("WARD_PAMD_DIR", "/etc/pam.d"))
+    out: list[tuple[str, str]] = []
+    try:
+        entries = sorted(pamd.iterdir())
+    except OSError:
+        return out
+    for p in entries:
+        if p.name in _SHARED_NAMES or p.name.endswith((".ward-bak", ".ward-tmp")):
+            continue
+        try:
+            if not p.is_file():
+                continue
+            text = p.read_text()
+        except OSError:
+            continue
+        for ln in text.splitlines():
+            if _is_ours(ln) and not ln.lstrip().startswith("#"):
+                out.append((p.name, ln))
+    return out
 
 
 def _skip_count(lines: list[str], at: int) -> int:
@@ -170,8 +214,10 @@ def render_disabled(text: str) -> str:
 
 def _read() -> str:
     if not COMMON_AUTH.exists():
-        raise PamError(f"no shared PAM auth stack found ({' or '.join(str(p) for p in CANDIDATES)}): "
-                       "add the ward line to the service files (/etc/pam.d/sudo …) by hand")
+        raise PamError(f"no shared PAM auth stack found ({' or '.join(str(p) for p in CANDIDATES)}). "
+                       "This system wires PAM per service and declaratively (e.g. NixOS): enable ward in your "
+                       "OS config — on NixOS via the ward module / security.pam.services — not with `ward pam "
+                       "enable`. (On a bare system, add the ward line to /etc/pam.d/sudo, login, … by hand.)")
     return COMMON_AUTH.read_text()
 
 
