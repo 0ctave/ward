@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# Run ward (and its tests) from THIS working tree instead of the installed package — the easy way to
+# try a branch without a nixos rebuild / reinstall.
+#
+#   tools/dev.sh test                 # full unit suite (camera-free, no GTK)
+#   tools/dev.sh test test_lab        # one test module
+#   sudo tools/dev.sh lab --text      # run the working-tree lab in the terminal (needs cameras → root)
+#   sudo tools/dev.sh lab             # the GTK lab window
+#   sudo tools/dev.sh app             # the manager window
+#   ward … equivalents: any subcommand works, e.g. tools/dev.sh doctor
+#
+# It reuses the installed `ward` wrapper's GTK typelib env (so GUI commands work on NixOS); on other
+# distros it falls back to the system python3, which already has the typelibs.
+set -euo pipefail
+here=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
+repo=$(dirname "$here")
+py=${WARD_GTK_PYTHON:-}
+
+if [ -z "${GI_TYPELIB_PATH:-}" ] && command -v ward >/dev/null 2>&1; then
+  wrapper=$(readlink -f "$(command -v ward)")
+  env_src=$(mktemp)
+  grep -v '^exec ' "$wrapper" > "$env_src" 2>/dev/null || true
+  # shellcheck disable=SC1090
+  source "$env_src"; rm -f "$env_src"
+  wrapped="${wrapper%/*}/.ward-wrapped"
+  if [ -z "$py" ] && [ -r "$wrapped" ]; then
+    py=$(grep -oE '/nix/store/[^ ]*/bin/python3' "$wrapped" | head -1 || true)
+  fi
+fi
+py=${py:-python3}
+export PYTHONPATH="$repo:${PYTHONPATH:-}"
+
+cmd=${1:-}
+[ $# -gt 0 ] && shift || true
+case "$cmd" in
+  test)
+    if [ $# -gt 0 ]; then exec "$py" -m unittest discover -s "$repo/tests" -p "$1.py"; fi
+    exec "$py" -m unittest discover -s "$repo/tests" ;;
+  "" | -h | --help)
+    echo "usage: tools/dev.sh {test [module] | <ward subcommand> [args]}"
+    echo "  tools/dev.sh test            # run the suite from this working tree"
+    echo "  sudo tools/dev.sh lab --text # run the working-tree lab (cameras → root)"
+    exit 0 ;;
+  *)
+    exec "$py" -m ward "$cmd" "$@" ;;   # the working-tree ward CLI
+esac
