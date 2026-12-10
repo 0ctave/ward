@@ -95,10 +95,12 @@ class Exposure:
     def __init__(self, cap: cv2.VideoCapture, spectrum: str):
         self.cap, self.spectrum = cap, spectrum
         self.manual = False
+        self.use_gain = False              # steer gain instead of exposure (cameras with gain but no exposure)
         self.exposure = None
         self.gain = None
         self.orig = {}
         self.min_exp, self.max_exp = 1.0, 10000.0
+        self.min_gain, self.max_gain = 1.0, 10000.0
         self.last_step = 0.0
         self._probe()
 
@@ -120,12 +122,27 @@ class Exposure:
                 self.manual = True          # supported — but stay on auto until steering is needed
                 self.exposure = exp
                 self.gain = gain if gain > 0 else None
+        if not self.manual and gain > 0:
+            # some UVC cameras expose a writable GAIN but no manual EXPOSURE — steer gain instead so a
+            # dim face can still be pushed into band (the reference IR exposes neither, so it is untouched)
+            probe = max(1.0, gain * 0.8)
+            if c.set(cv2.CAP_PROP_GAIN, probe) and abs(c.get(cv2.CAP_PROP_GAIN) - probe) < max(2.0, probe * 0.2):
+                self.manual = True
+                self.use_gain = True
+                self.gain = gain
+                self.max_gain = max(gain * 4.0, 100.0)
         self.engaged = False
         self.restore()
 
     def steer(self, light: FaceLight) -> bool:
-        """One proportional step toward the target band; at most 4 steps/s. Returns True if changed."""
-        if not self.manual or self.exposure is None:
+        """One proportional step toward the target band; at most 4 steps/s. Returns True if changed.
+        Steers exposure when the camera exposes it, else gain — both raise the face's brightness when
+        increased, so the control law is identical."""
+        attr = "gain" if self.use_gain else "exposure"
+        prop = cv2.CAP_PROP_GAIN if self.use_gain else cv2.CAP_PROP_EXPOSURE
+        lo_b, hi_b = (self.min_gain, self.max_gain) if self.use_gain else (self.min_exp, self.max_exp)
+        level = getattr(self, attr)
+        if not self.manual or level is None:
             return False
         now = time.monotonic()
         if now - self.last_step < 0.25:
@@ -134,24 +151,24 @@ class Exposure:
         target = (lo + hi) / 2
         clipping = light.clip >= CLIP_MAX
         # in band AND not clipping → nothing to do. A clipping face with an in-band mean still needs
-        # the exposure pulled DOWN (the bright regions have no headroom), so don't short-circuit it.
+        # the control pulled DOWN (the bright regions have no headroom), so don't short-circuit it.
         if lo <= light.mean <= hi and not clipping:
             return False
         if not self.engaged:                        # auto-exposure could not get the face in band: take over
             self.cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, 1)
-            cur = self.cap.get(cv2.CAP_PROP_EXPOSURE)
-            self.exposure = cur if cur > 0 else self.exposure
+            cur = self.cap.get(prop)
+            level = cur if cur > 0 else level
             self.engaged = True
-        if clipping and light.mean >= lo:            # cap exposure: step down until the face stops clipping
+        if clipping and light.mean >= lo:            # step down until the face stops clipping
             ratio = 0.7 if light.clip >= 0.30 else 0.82
         else:
             ratio = target / max(light.mean, 1.0)
             ratio = min(1.6, max(0.6, ratio))        # bounded steps: no oscillation on fast changes
-        new = min(self.max_exp, max(self.min_exp, self.exposure * ratio))
-        if abs(new - self.exposure) < 0.5:
+        new = min(hi_b, max(lo_b, level * ratio))
+        if abs(new - level) < 0.5:
             return False
-        if self.cap.set(cv2.CAP_PROP_EXPOSURE, new):
-            self.exposure = new
+        if self.cap.set(prop, new):
+            setattr(self, attr, new)
             self.last_step = now
             return True
         return False

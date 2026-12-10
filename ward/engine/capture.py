@@ -346,38 +346,43 @@ def _light_filter(wanted: dict[str, str], notes: list[str]):
 
 
 def _open_all(wanted: dict[str, str], primary_open: threading.Event | None = None, decide=None) -> dict[str, cv2.VideoCapture]:
-    """Open every device; the first error wins and the others are released. IR opens FIRST and
-    alone: both nodes of a Windows-Hello module sit behind one USB device whose driver serialises
-    the opens, and a racing RGB open delayed the IR stream — the one that lights the LEDs — by
-    ~0.4 s (measured: IR's first frame 0.6 s alone, 1.0 s racing RGB). `primary_open` is set as
-    soon as the first device streams, so the caller can start its own work behind it. `decide`
-    (see _light_filter) may drop devices from the rest once the first is open."""
+    """Open the devices. IR opens FIRST and alone: both nodes of a Windows-Hello module sit behind
+    one USB device whose driver serialises the opens, and a racing RGB open delayed the IR stream —
+    the one that lights the LEDs — by ~0.4 s (measured: IR's first frame 0.6 s alone, 1.0 s racing
+    RGB). If the preferred camera is busy/unopenable but another is configured, that one becomes the
+    primary (fall back rather than fail the whole capture). A SECONDARY that fails to open is skipped,
+    not fatal — the primary carries it (fail soft). Only when NOTHING opens do we raise. `primary_open`
+    is set as soon as the primary streams; `decide` (see _light_filter) may drop devices from the rest."""
     results: dict[str, cv2.VideoCapture] = {}
-    errors: dict[str, CaptureError] = {}
 
     def work(spectrum: str, path: str) -> None:
         try:
             results[spectrum] = _open_one(spectrum, path)
-        except CaptureError as e:
-            errors[spectrum] = e
+        except CaptureError:
+            pass                                      # a secondary that fails is simply absent
 
     order = sorted(wanted, key=lambda s: s != "ir")
-    work(order[0], wanted[order[0]])
+    primary: str | None = None
+    first_err: CaptureError | None = None
+    for s in order:                                   # preferred first, else the first that opens
+        try:
+            results[s] = _open_one(s, wanted[s])
+            primary = s
+            break
+        except CaptureError as e:
+            first_err = first_err or e
     if primary_open is not None:
         primary_open.set()
-    rest = {s: wanted[s] for s in order[1:]}
-    if decide is not None and not errors:
+    if primary is None:
+        raise first_err or CaptureError("no camera opened")
+    rest = {s: wanted[s] for s in order if s != primary}
+    if decide is not None:
         rest = decide(rest)
-    if not errors:
-        threads = [threading.Thread(target=work, args=(s, p), name=f"ward-open-{s}", daemon=True) for s, p in rest.items()]
-        for t in threads:
-            t.start()
-        for t in threads:
-            t.join()
-    if errors:
-        for cap in results.values():
-            cap.release()
-        raise errors[next(iter(errors))]
+    threads = [threading.Thread(target=work, args=(s, p), name=f"ward-open-{s}", daemon=True) for s, p in rest.items()]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
     return results
 
 
@@ -405,19 +410,35 @@ class PendingCapture:
             if not self.devices:
                 raise CaptureError("no camera configured")
             order = sorted(self.devices, key=lambda s: s != "ir")
-            self.primary = order[0]
             decide = _light_filter(self.devices, self.notes)
-            if not self._keep(self._caps, self.primary, _open_one(self.primary, self.devices[self.primary])):
-                return
+            # Open the preferred (IR-first) camera. If it is busy or unopenable but another camera is
+            # configured, fall back to that one as the primary instead of failing the whole attempt: a
+            # profile-A machine whose IR is momentarily grabbed by another process still face-unlocks on
+            # RGB (fail soft) rather than dropping straight to the password.
+            first_err: CaptureError | None = None
+            for i, s in enumerate(order):
+                try:
+                    cap = _open_one(s, self.devices[s])
+                except CaptureError as e:
+                    first_err = first_err or e
+                    continue
+                if not self._keep(self._caps, s, cap):
+                    return                            # cancelled: _keep released the cap
+                self.primary = s
+                if i:
+                    self.notes.append(f"{order[0]} camera unavailable — {s} carries this attempt")
+                break
+            if not self.primary:
+                raise first_err or CaptureError("no camera opened")
         except CaptureError as e:
             self._error = e
             return
         finally:
             self.primary_open.set()
-        rest = {s: self.devices[s] for s in order[1:]}
+        rest = {s: self.devices[s] for s in order if s != self.primary}   # a failed IR is retried here as a late secondary
         if decide is not None:
             rest = decide(rest)
-        for s, p in rest.items():                    # one secondary at most (RGB)
+        for s, p in rest.items():
             if self._cancelled:
                 return
             try:

@@ -71,7 +71,30 @@ class FirmwareCap(FakeCap):
         self.manual = False
 
 
+class GainCap(FakeCap):
+    """A UVC camera that exposes a writable GAIN but no manual EXPOSURE (common)."""
+    def __init__(self):
+        self.props = {cv2.CAP_PROP_AUTO_EXPOSURE: 3.0, cv2.CAP_PROP_EXPOSURE: -1.0, cv2.CAP_PROP_GAIN: 100.0}
+        self.manual = True
+    def set(self, p, v):
+        if p == cv2.CAP_PROP_EXPOSURE:
+            return False                              # exposure not writable on this camera
+        self.props[p] = float(v)
+        return True
+
+
 class ExposureTests(unittest.TestCase):
+    def test_gain_only_camera_steers_gain(self):
+        cap = GainCap()
+        e = brightness.Exposure(cap, "rgb")
+        self.assertTrue(e.manual)
+        self.assertTrue(e.use_gain)                   # no exposure control → fall back to gain
+        self.assertEqual(cap.props[cv2.CAP_PROP_GAIN], 100.0)   # restored to orig after probing
+        e.last_step = 0.0
+        self.assertTrue(e.steer(brightness.FaceLight(40, 10, 80)))  # dark face: take over, raise GAIN
+        self.assertGreater(cap.props[cv2.CAP_PROP_GAIN], 100.0)
+        self.assertEqual(cap.props[cv2.CAP_PROP_EXPOSURE], -1.0)    # exposure left untouched
+
     def test_probe_leaves_auto_and_steers_when_needed(self):
         cap = FakeCap()
         e = brightness.Exposure(cap, "rgb")

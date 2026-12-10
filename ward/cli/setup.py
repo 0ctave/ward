@@ -153,14 +153,22 @@ def antispoof_available() -> bool:
 
 # ---------------------------------------------------------------- emitter ----
 def emitter_install() -> None:
+    import platform
     import tempfile
     import urllib.request
+    # linux-enable-ir-emitter ships per-arch prebuilt assets; match the running machine instead of
+    # assuming x86-64 (the reference machine), so an ARM laptop gets a clear message, not a silent miss.
+    machine = platform.machine().lower()
+    arch = {"x86_64": "x86-64", "amd64": "x86-64", "aarch64": "aarch64", "arm64": "aarch64"}.get(machine)
+    if arch is None:
+        ui.fail(f"no prebuilt linux-enable-ir-emitter for this CPU ({machine}); build it from source"); return
     ui.info("Fetching the latest linux-enable-ir-emitter release…")
     with urllib.request.urlopen(f"https://api.github.com/repos/{EMITTER_REPO}/releases/latest", timeout=30) as r:
         rel = json.load(r)
-    asset = next((a for a in rel["assets"] if a["name"].endswith(".systemd.x86-64.tar.gz")), None)
+    suffix = f".systemd.{arch}.tar.gz"
+    asset = next((a for a in rel["assets"] if a["name"].endswith(suffix)), None)
     if not asset:
-        ui.fail("no systemd x86-64 asset in the latest release"); return
+        ui.fail(f"no systemd {arch} asset in the latest release"); return
     ui.info(f"{rel['tag_name']}: {asset['name']}")
     with tempfile.NamedTemporaryFile(suffix=".tar.gz", delete=False) as tmp:
         urllib.request.urlretrieve(asset["browser_download_url"], tmp.name)

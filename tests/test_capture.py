@@ -13,6 +13,7 @@ import os
 import sys
 import types
 import unittest
+from unittest import mock
 
 import cv2
 import numpy as np
@@ -106,6 +107,36 @@ class ReadSetSync(unittest.TestCase):
         self.assertEqual(set(out), {"ir", "rgb"})
         self.assertEqual(int(out["ir"].gray.mean()), 94)   # newest IR
         self.assertEqual(int(out["rgb"].gray.mean()), 70)  # the one RGB frame, not discarded
+
+
+class PrimaryOpenFallback(unittest.TestCase):
+    """If the preferred IR camera can't open (busy, transient driver error) but RGB is configured and
+    openable, the capture must fall back to RGB as primary rather than aborting the whole attempt —
+    otherwise a profile-A machine drops straight to the password when another process holds IR."""
+
+    def test_ir_open_failure_falls_back_to_rgb(self):
+        def fake_open(spectrum, path, *a, **k):
+            if spectrum == "ir":
+                raise capture.CaptureError("ir busy")
+            return f"cap:{spectrum}"
+        with mock.patch.object(capture, "_open_one", side_effect=fake_open):
+            res = capture._open_all({"ir": "/dev/video2", "rgb": "/dev/video0"})
+        self.assertEqual(set(res), {"rgb"})            # IR failed, RGB carries the capture
+        self.assertEqual(res["rgb"], "cap:rgb")
+
+    def test_rgb_secondary_failure_is_not_fatal(self):
+        def fake_open(spectrum, path, *a, **k):
+            if spectrum == "rgb":
+                raise capture.CaptureError("rgb busy")
+            return f"cap:{spectrum}"
+        with mock.patch.object(capture, "_open_one", side_effect=fake_open):
+            res = capture._open_all({"ir": "/dev/video2", "rgb": "/dev/video0"})
+        self.assertEqual(set(res), {"ir"})             # IR primary, RGB absent (fail soft), no raise
+
+    def test_all_fail_raises(self):
+        with mock.patch.object(capture, "_open_one", side_effect=capture.CaptureError("busy")):
+            with self.assertRaises(capture.CaptureError):
+                capture._open_all({"ir": "/dev/video2", "rgb": "/dev/video0"})
 
 
 class CrossSpectrumSimultaneity(unittest.TestCase):
