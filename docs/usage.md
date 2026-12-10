@@ -65,8 +65,12 @@ sudo ward daemon enable                  # on by default; `disable` loads per-at
 sudo ward tune policy convenience|balanced|strict
 # per service: security.policy_sudo / policy_polkit / policy_login / policy_unlock  ("off" = password only there)
 ```
-`balanced` (default) makes the colour camera agree whenever it sees you well. `strict` requires a
-liveness PASS and turns learning off. A spoof **lockout is available but off by default** (a lockout
+`balanced` makes the colour camera agree whenever it sees you well. `strict` requires a strong
+liveness voter (shadow / anti-spoof CNN / active IR) and turns learning off. **Elevation defaults to
+`strict`:** `sudo` and polkit prompts require that strong voter — tighter against a flat photo, since a
+printed photo *can* pass `balanced`. The login and lock screens stay `balanced`. Relax a service with,
+e.g., `sudo ward tune security.policy_sudo balanced` (empty `=` restores the default). A spoof
+**lockout is available but off by default** (a lockout
 only creates denial-of-service, since the password always works): turn it on with
 `sudo ward tune security.lockout_failures N` to pause face unlock after N suspected-spoof failures
 within `security.lockout_minutes` (default 15).
