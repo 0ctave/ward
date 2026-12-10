@@ -41,8 +41,8 @@ PRESETS = {
     "strict":      {"require_rgb_match": True, "rgb_when_bright": True, "whitened": False,
                     "required_votes": 2, "need_strong_voter": True, "learn": False, "gate_delta": -0.05, "gate_max": 0.35},
 }
-STRONG_VOTERS = ("shadow", "cnn")
-SPOOF_VOTERS = ("cross", "shadow", "cnn")   # a FAIL from these is sticky for the attempt (motion stays soft)
+STRONG_VOTERS = ("shadow", "cnn", "active_ir")   # active_ir is a hardware-rooted challenge → counts as a strong voter and satisfies strict's need_strong_voter
+SPOOF_VOTERS = ("cross", "shadow", "cnn", "active_ir")   # a FAIL from these is sticky for the attempt (motion stays soft); active_ir included so enabling only active_ir+motion still gives real anti-spoof backing
 SPOOF_TAIL_BYTES = 1 << 20
 SERVICE_KEYS = {"sudo": "policy_sudo", "sudo-i": "policy_sudo", "su": "policy_sudo", "su-l": "policy_sudo", "doas": "policy_sudo",
                 "polkit-1": "policy_polkit", "gdm-password": "policy_unlock", "kde": "policy_unlock", "sddm": "policy_login",

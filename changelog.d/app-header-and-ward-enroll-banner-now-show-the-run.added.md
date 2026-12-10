@@ -1,0 +1,1 @@
+- App header and `ward enroll` banner now show the running version (e.g. "face unlock · v0.7.0")

@@ -1,0 +1,1 @@
+- Coach enroll polish: the head now eases between poses (no snapping); the camera chip is a clean self-view (the strange viewfinder box is gone); the start text is shorter

@@ -96,8 +96,13 @@ class _Reader(threading.Thread):
 
 
 def _open_one(spectrum: str, path: str, retries: int = 2, retry_ms: int = 150) -> cv2.VideoCapture:
-    """Open one V4L2 device. A busy device is retried briefly: the most common cause is the
-    previous attempt (or a preview) still releasing it (roadmap R3)."""
+    """Open one camera. A busy V4L2 device is retried briefly: the most common cause is the previous
+    attempt (or a preview) still releasing it (roadmap R3). An IPU6/MIPI sensor (no V4L2 node) is
+    routed to the experimental libcamera backend."""
+    from .libcamera_capture import LibcameraVideoCapture, is_libcamera_device
+    if is_libcamera_device(path):
+        # IPU6/MIPI: no /dev/videoN capture node — open via libcamera (experimental, fails open)
+        return LibcameraVideoCapture(path, width=CAPTURE_WIDTH, height=CAPTURE_WIDTH * 9 // 16)
     if not os.path.exists(path):
         raise CaptureError(f"{spectrum} camera {path} does not exist")
     if not is_physical(path):
@@ -178,20 +183,24 @@ class Capture:
     def spectra(self) -> list[str]:
         return list(self.caps)
 
-    def read_set(self, sync: bool = True) -> dict[str, Frame]:
+    def read_set(self, sync: bool = True, pair_drop: bool = True) -> dict[str, Frame]:
         """The newest frame of every camera.
 
-        sync=True (DEFAULT — the auth path and the liveness voters): wait for one fresh frame of
-        the first (IR) camera, pair the others to it, and drop any frame more than
-        SYNC_TOLERANCE_MS older so IR and RGB are simultaneous. cross_spectrum and shadow
-        liveness depend on this pairing — do not change it.
+        sync=True (DEFAULT): wait for one fresh frame of the first (IR) camera and pair the
+        others to it (the loop is paced by IR, which stays at full rate). With pair_drop=True
+        any companion frame more than SYNC_TOLERANCE_MS older is dropped so the returned pair is
+        simultaneous. Only ONE consumer needs that simultaneity — cross_spectrum (it compares the
+        IR and RGB face boxes geometrically). shadow self-reads its own IR pair (`read_one`),
+        motion uses a single spectrum, and antispoof_cnn needs only recent RGB — none need the
+        pair. So the auth loop passes pair_drop=False: it keeps IR at full rate AND stops throwing
+        the RGB frame away, which on a shared-USB IR+RGB module (RGB structurally ~0.4 fps against
+        ~30 fps IR) otherwise discards nearly every RGB frame — starving RGB recognition and the
+        anti-spoof/cross-spectrum voters of a perfectly good camera. cross_spectrum re-checks the
+        timestamps itself and ABSTAINs on a stale pair, so correctness is preserved.
 
         sync=False (opt-in, non-auth callers only — emitter probe, enrollment pose sampling):
         return the newest not-yet-returned frame of EACH camera independently, with no
-        IR-synced dropping. When IR and RGB share one USB bus the RGB stream runs much slower
-        than IR; under sync=True almost every RGB frame loses the tolerance test against a
-        fresher IR frame and is discarded. sync=False keeps whatever each camera has produced,
-        so a per-spectrum sampler sees RGB at its real rate."""
+        IR-synced dropping, so a per-spectrum sampler sees RGB at its real rate."""
         if self.lost:
             raise CaptureError(self.lost)      # no camera left: the caller ends the attempt (fail open)
         self._absorb_late()
@@ -210,7 +219,7 @@ class Capture:
             out[spectrum] = fr
         if "ir" in out and self._watch(out["ir"]):
             return {}
-        if sync and len(out) == 2:
+        if sync and pair_drop and len(out) == 2:
             ts = [f.t for f in out.values()]
             if (max(ts) - min(ts)) * 1000 > SYNC_TOLERANCE_MS:
                 # keep the newer one only; the pair is not simultaneous
@@ -342,38 +351,43 @@ def _light_filter(wanted: dict[str, str], notes: list[str]):
 
 
 def _open_all(wanted: dict[str, str], primary_open: threading.Event | None = None, decide=None) -> dict[str, cv2.VideoCapture]:
-    """Open every device; the first error wins and the others are released. IR opens FIRST and
-    alone: both nodes of a Windows-Hello module sit behind one USB device whose driver serialises
-    the opens, and a racing RGB open delayed the IR stream — the one that lights the LEDs — by
-    ~0.4 s (measured: IR's first frame 0.6 s alone, 1.0 s racing RGB). `primary_open` is set as
-    soon as the first device streams, so the caller can start its own work behind it. `decide`
-    (see _light_filter) may drop devices from the rest once the first is open."""
+    """Open the devices. IR opens FIRST and alone: both nodes of a Windows-Hello module sit behind
+    one USB device whose driver serialises the opens, and a racing RGB open delayed the IR stream —
+    the one that lights the LEDs — by ~0.4 s (measured: IR's first frame 0.6 s alone, 1.0 s racing
+    RGB). If the preferred camera is busy/unopenable but another is configured, that one becomes the
+    primary (fall back rather than fail the whole capture). A SECONDARY that fails to open is skipped,
+    not fatal — the primary carries it (fail soft). Only when NOTHING opens do we raise. `primary_open`
+    is set as soon as the primary streams; `decide` (see _light_filter) may drop devices from the rest."""
     results: dict[str, cv2.VideoCapture] = {}
-    errors: dict[str, CaptureError] = {}
 
     def work(spectrum: str, path: str) -> None:
         try:
             results[spectrum] = _open_one(spectrum, path)
-        except CaptureError as e:
-            errors[spectrum] = e
+        except CaptureError:
+            pass                                      # a secondary that fails is simply absent
 
     order = sorted(wanted, key=lambda s: s != "ir")
-    work(order[0], wanted[order[0]])
+    primary: str | None = None
+    first_err: CaptureError | None = None
+    for s in order:                                   # preferred first, else the first that opens
+        try:
+            results[s] = _open_one(s, wanted[s])
+            primary = s
+            break
+        except CaptureError as e:
+            first_err = first_err or e
     if primary_open is not None:
         primary_open.set()
-    rest = {s: wanted[s] for s in order[1:]}
-    if decide is not None and not errors:
+    if primary is None:
+        raise first_err or CaptureError("no camera opened")
+    rest = {s: wanted[s] for s in order if s != primary}
+    if decide is not None:
         rest = decide(rest)
-    if not errors:
-        threads = [threading.Thread(target=work, args=(s, p), name=f"ward-open-{s}", daemon=True) for s, p in rest.items()]
-        for t in threads:
-            t.start()
-        for t in threads:
-            t.join()
-    if errors:
-        for cap in results.values():
-            cap.release()
-        raise errors[next(iter(errors))]
+    threads = [threading.Thread(target=work, args=(s, p), name=f"ward-open-{s}", daemon=True) for s, p in rest.items()]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
     return results
 
 
@@ -401,19 +415,35 @@ class PendingCapture:
             if not self.devices:
                 raise CaptureError("no camera configured")
             order = sorted(self.devices, key=lambda s: s != "ir")
-            self.primary = order[0]
             decide = _light_filter(self.devices, self.notes)
-            if not self._keep(self._caps, self.primary, _open_one(self.primary, self.devices[self.primary])):
-                return
+            # Open the preferred (IR-first) camera. If it is busy or unopenable but another camera is
+            # configured, fall back to that one as the primary instead of failing the whole attempt: a
+            # profile-A machine whose IR is momentarily grabbed by another process still face-unlocks on
+            # RGB (fail soft) rather than dropping straight to the password.
+            first_err: CaptureError | None = None
+            for i, s in enumerate(order):
+                try:
+                    cap = _open_one(s, self.devices[s])
+                except CaptureError as e:
+                    first_err = first_err or e
+                    continue
+                if not self._keep(self._caps, s, cap):
+                    return                            # cancelled: _keep released the cap
+                self.primary = s
+                if i:
+                    self.notes.append(f"{order[0]} camera unavailable — {s} carries this attempt")
+                break
+            if not self.primary:
+                raise first_err or CaptureError("no camera opened")
         except CaptureError as e:
             self._error = e
             return
         finally:
             self.primary_open.set()
-        rest = {s: self.devices[s] for s in order[1:]}
+        rest = {s: self.devices[s] for s in order if s != self.primary}   # a failed IR is retried here as a late secondary
         if decide is not None:
             rest = decide(rest)
-        for s, p in rest.items():                    # one secondary at most (RGB)
+        for s, p in rest.items():
             if self._cancelled:
                 return
             try:

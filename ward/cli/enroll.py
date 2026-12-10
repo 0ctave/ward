@@ -4,7 +4,7 @@ from __future__ import annotations
 import os
 import sys
 
-from .. import ui
+from .. import __version__, ui
 from ..engine import config as cfgmod
 from ..engine import store as storemod
 from .common import OPTIONAL_POSES, POSES, need_root, real_user
@@ -42,7 +42,7 @@ def cmd_enroll(args) -> int:
         ui.warn(n)
     if not devices:
         ui.fail("no configured camera is connected — run `sudo ward setup`"); return 1
-    ui.banner("pose-guided enrollment", f"for {user} on {' + '.join(devices)} — one model per pose and spectrum")
+    ui.banner(f"pose-guided enrollment · ward v{__version__}", f"for {user} on {' + '.join(devices)} — one model per pose and spectrum")
     models = Models(cfg["recognition"]["detector"], cfg["recognition"]["max_height"], recogniser=cfg["recognition"].get("recogniser", "dlib"))
     try:
         st = storemod.load(user, models.recogniser_name, models.distance_scale)

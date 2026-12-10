@@ -117,12 +117,13 @@ class Preview(Gtk.Overlay):
         self.state = "track"       # track | sampled | dark | none
         self._sampled_t = 0.0
         self.accent = (0.21, 0.52, 0.89)
-        self.cue = None            # None | "centre" "down" "left" "right" "closer" "away" "tilt" "light"
+        self.cue = None            # None | "centre" "down" "left" "right" "closer" "away" "tilt"
         self.cue_ok = False
         self.cue_progress = 0.0
         self.cue_pose = None       # (yaw, pitch) display space, live head angle
         self.cue_target = None     # (yaw, pitch) display space, where to bring the head
         self.cue_ring = None       # segmented-coverage-ring state (style="ring"), else None
+        self.plain = False         # a self-view chip (coach carries guidance): draw no box/cue overlay
         self._anim = None
 
     def set_cue(self, cue, ok: bool, progress: float, pose=None, target=None, ring=None) -> None:
@@ -143,6 +144,15 @@ class Preview(Gtk.Overlay):
 
     def set_frame(self, frame: np.ndarray) -> None:
         self.frame_size = (frame.shape[1], frame.shape[0])
+        # A Gtk.Picture's natural size follows its paintable, and Gtk.Overlay allocates a non-FILL
+        # overlay child (the camera chip in CalibrateWindow) its NATURAL size — so a full-res frame
+        # would balloon the "chip" to 640x360 and cover the coach. Cap the natural size by scaling an
+        # oversized frame down to the widget's own size (frame_size stays original, so the box overlay
+        # math is unchanged). A full-size Preview (frame <= widget) is untouched.
+        fh, fw = frame.shape[:2]
+        if fw > self.w or fh > self.h:
+            import cv2
+            frame = cv2.resize(frame, (self.w, self.h), interpolation=cv2.INTER_AREA)
         self.picture.set_paintable(_texture(frame))
 
     def set_box(self, box, state: str) -> None:
@@ -154,138 +164,9 @@ class Preview(Gtk.Overlay):
             self.area.queue_draw()
 
     def _draw(self, area, cr, W, H):
-        if self.cue is not None:
-            self._draw_cue(cr, W, H)          # the ring frames the face; no separate box (cleaner)
-        else:
-            self._draw_box(cr, W, H)
-
-    def _draw_cue(self, cr, W, H):
-        """Clean, face-anchored guidance: one ring frames the face (faint track, fills green with
-        progress), a single arrow just outside it points the way to move, green when the pose is
-        held. Lean in/out use converging/diverging chevrons on the ring; the light pass a small sun.
-        Only blue (guide) and green (progress/done); no box, no marker, minimal text."""
-        import math as _m
-        t = time.monotonic()
-        pulse = 0.5 + 0.5 * _m.sin(t * 3.0)
-        bob = _m.sin(t * 3.0) * 0.5 + 0.5
-        green = (0.24, 0.82, 0.48)
-        col = green if self.cue_ok else self.accent
-        if self.box is not None:
-            fw, fh = self.frame_size
-            sc = max(W / fw, H / fh); ox, oy = (W - fw * sc) / 2, (H - fh * sc) / 2
-            bx, by, bw, bh = self.box
-            cx, cy = ox + (bx + bw / 2) * sc, oy + (by + bh / 2) * sc
-            R = max(bw, bh) * sc / 2 * 1.12
-        else:
-            cx, cy, R = W / 2, H / 2, min(W, H) * 0.26
-        TOP = 60.0                                   # the word chip lives above this line: glyphs stay below
-        # the frame ring: a dark halo under a brighter track, readable on any frame (review A15)
-        cr.set_source_rgba(0, 0, 0, 0.45); cr.set_line_width(7.0)
-        cr.arc(cx, cy, R, 0, 2 * _m.pi); cr.stroke()
-        cr.set_source_rgba(*col, 0.6); cr.set_line_width(3.0)
-        cr.arc(cx, cy, R, 0, 2 * _m.pi); cr.stroke()
-
-        def arrow(ang):
-            s0 = R + R * 0.16
-            reach = R * (0.42 + 0.28 * bob)
-            if _m.sin(ang) < 0:                      # pointing up: keep the arrow out of the word chip
-                s0 = min(s0, max(R * 0.6, (cy - TOP - R * 0.3) / -_m.sin(ang) - reach))
-            sx, sy = cx + _m.cos(ang) * s0, cy + _m.sin(ang) * s0
-            ex, ey = cx + _m.cos(ang) * (s0 + reach), cy + _m.sin(ang) * (s0 + reach)
-            cr.set_source_rgba(*self.accent, 0.96); cr.set_line_width(7.0)
-            cr.set_line_cap(cairo.LINE_CAP_ROUND); cr.set_line_join(cairo.LINE_JOIN_ROUND)
-            cr.move_to(sx, sy); cr.line_to(ex, ey); cr.stroke()
-            hd = R * 0.24
-            for side in (-1, 1):
-                cr.move_to(ex, ey); cr.line_to(ex - _m.cos(ang + side * 0.5) * hd, ey - _m.sin(ang + side * 0.5) * hd)
-            cr.stroke()
-
-        ring = self.cue_ring
-        if ring is not None:
-            self._draw_ring(cr, cx, cy, R, green, pulse)
-        ring_active = ring.get("active") if ring is not None else None
-        if not self.cue_ok and ring_active is not None:
-            # ring mode: point a single arrow straight at the active segment (a true diagonal, not
-            # the 4-way cue_direction) — direction is still derived from target−pose, no new sign
-            segs = ring.get("segs") or []
-            if 0 <= ring_active < len(segs):
-                ty, tp = segs[ring_active]
-                dx = ty - (self.cue_pose[0] if self.cue_pose is not None else 0.0)
-                dy = -(tp - (self.cue_pose[1] if self.cue_pose is not None else 0.0))   # +pitch = up = −y
-                arrow(_m.atan2(dy, dx))
-        elif not self.cue_ok:
-            self._arrow_dir = cue_direction(self.cue, self.cue_pose, self.cue_target, getattr(self, "_arrow_dir", None))
-            if self._arrow_dir is not None:
-                arrow(ARROW_ANGLE[self._arrow_dir])
-            elif self.cue in ("closer", "away"):
-                # a dashed target ring the solid face-ring should grow into (lean in) or shrink to
-                # (lean back) — "make the circle match the dashed one", no ambiguous arrowheads
-                tr = min(R * 1.6, cx - 4, W - cx - 4, cy - TOP, H - cy - 4) if self.cue == "closer" else R * 0.6
-                tr = max(tr, R * 1.15) if self.cue == "closer" else tr
-                cr.save(); cr.set_dash([10, 9]); cr.set_source_rgba(*self.accent, 0.85); cr.set_line_width(3.0)
-                cr.arc(cx, cy, tr, 0, 2 * _m.pi); cr.stroke(); cr.restore()
-                for k in range(4):                          # four small marks showing which way to go
-                    a = k * _m.pi / 2 + _m.pi / 4
-                    d = 1 if self.cue == "closer" else -1
-                    r0 = R + d * R * (0.18 + 0.12 * bob)
-                    tip = cx + _m.cos(a) * (r0 + d * R * 0.2), cy + _m.sin(a) * (r0 + d * R * 0.2)
-                    cr.set_source_rgba(*self.accent, 0.9); cr.set_line_width(5.0); cr.set_line_cap(cairo.LINE_CAP_ROUND)
-                    for side in (-1, 1):
-                        cr.move_to(*tip); cr.line_to(tip[0] - _m.cos(a + side * 0.6) * R * 0.16 * d, tip[1] - _m.sin(a + side * 0.6) * R * 0.16 * d)
-                    cr.stroke()
-            elif self.cue == "light":
-                lr = R * 0.34
-                lx, ly = cx, max(cy - R - R * 0.5, TOP + lr * 2.3)
-                if ly + lr * 2.3 > cy - R * 0.2:            # no room above the face: put the sun beside it
-                    lx, ly = min(W - lr * 2.4, cx + R + lr * 2.6), cy - R * 0.5
-                cr.set_source_rgba(*self.accent, 0.85 + 0.15 * pulse); cr.set_line_width(4.0)
-                cr.arc(lx, ly, lr, 0, 2 * _m.pi); cr.stroke()
-                for k in range(8):
-                    a = k * _m.pi / 4 + t * 0.6
-                    cr.move_to(lx + _m.cos(a) * lr * 1.6, ly + _m.sin(a) * lr * 1.6); cr.line_to(lx + _m.cos(a) * lr * 2.2, ly + _m.sin(a) * lr * 2.2)
-                cr.set_line_width(3.0); cr.stroke()
-        # progress fills the ring; a soft glow when held
-        if self.cue_progress > 0 or self.cue_ok:
-            cr.set_source_rgba(*green, 0.98); cr.set_line_width(5.0)
-            cr.arc(cx, cy, R, -_m.pi / 2, -_m.pi / 2 + 2 * _m.pi * (1.0 if self.cue_ok else min(1.0, self.cue_progress))); cr.stroke()
-        if self.cue_ok:
-            cr.set_source_rgba(*green, 0.16 + 0.16 * pulse); cr.set_line_width(9.0)
-            cr.arc(cx, cy, R, 0, 2 * _m.pi); cr.stroke()
-
-    def _draw_ring(self, cr, cx, cy, R, green, pulse):
-        """Segmented coverage ring (style='ring'): a tick per direction around the face, lit green
-        once that segment is captured and pulsing while it is the active one — so the user always
-        sees how much of the circle is left to fill (the Face-ID 'complete the ring' idea)."""
-        import math as _m
-        ring = self.cue_ring or {}
-        segs = ring.get("segs") or []
-        done = ring.get("done") or []
-        active = ring.get("active")
-        Rseg = R * 1.32
-        for k, seg in enumerate(segs):
-            yaw, pitch = seg
-            ang = _m.atan2(-pitch, yaw)                       # display→screen: +yaw right, +pitch up (−y)
-            a0, a1 = ang - 0.26, ang + 0.26                   # a ~30° arc centred on the direction
-            if k == active:
-                col, alpha, lw = self.accent, 0.55 + 0.45 * pulse, 7.0
-            elif k < len(done) and done[k]:
-                col, alpha, lw = green, 0.95, 6.0
-            else:
-                col, alpha, lw = self.accent, 0.28, 5.0
-            cr.set_line_cap(cairo.LINE_CAP_ROUND)
-            cr.set_source_rgba(0, 0, 0, 0.35); cr.set_line_width(lw + 3)   # halo: legible on any frame
-            cr.arc(cx, cy, Rseg, a0, a1); cr.stroke()
-            cr.set_source_rgba(*col, alpha); cr.set_line_width(lw)
-            cr.arc(cx, cy, Rseg, a0, a1); cr.stroke()
-
-    @staticmethod
-    def _face_glyph(cr, x, y, r, col):
-        import math as _m
-        cr.set_source_rgba(*col, 0.96); cr.set_line_width(max(2.0, r * 0.14))
-        cr.arc(x, y, r, 0, 2 * _m.pi); cr.stroke()
-        cr.arc(x - r * 0.35, y - r * 0.12, max(1.2, r * 0.11), 0, 2 * _m.pi); cr.fill()
-        cr.arc(x + r * 0.35, y - r * 0.12, max(1.2, r * 0.11), 0, 2 * _m.pi); cr.fill()
-        cr.set_line_width(max(1.5, r * 0.1)); cr.arc(x, y + r * 0.25, r * 0.4, 0.15 * _m.pi, 0.85 * _m.pi); cr.stroke()
+        if self.plain:
+            return                            # a clean self-view chip: the coach carries all guidance
+        self._draw_box(cr, W, H)
 
     def _draw_box(self, cr: cairo.Context, W: int, H: int) -> None:
         if self.box is None:
@@ -329,31 +210,108 @@ class CoachView(Gtk.DrawingArea):
         self.set_draw_func(self._draw)
         self.accent = (0.21, 0.52, 0.89)
         self.dark = True
-        self.yaw = self.pitch = 0.0
+        self.yaw = self.pitch = 0.0                   # the DISPLAYED angle (eased toward the target)
+        self._tyaw = self._tpitch = 0.0              # the target angle the next pose asks for
         self.cue = "centre"
         self.progress = 0.0
         self.ok = False
+        self.ring = None             # merged scan: {segs, done, active}; else a demonstrated pose
+        self.lean_scale = None       # live face-width ratio for the depth (lean) passes
+        self._pops = []              # [(seg_index, t)] recent segment-complete pops
+        self._prev_done = []
+        self._ok_since = None        # when `ok` began (draw-on check on the done card)
+        self._bob_t = -9.0           # time of the last "earned a segment" happy bob
         self._t0 = time.monotonic()
-        self._anim = None
+        self._anim = None            # frame-clock tick handle (perf: vsync, auto-throttled when hidden)
+        self._idle = 0
 
-    def set_pose(self, yaw, pitch, cue="centre", progress: float = 0.0, ok: bool = False) -> None:
-        self.yaw = yaw or 0.0
-        self.pitch = pitch or 0.0
+    def _now(self) -> float:
+        return time.monotonic() - self._t0
+
+    def set_pose(self, yaw, pitch, cue="centre", progress: float = 0.0, ok: bool = False, ring=None,
+                 lean_scale=None) -> None:
+        # the head springs toward the live head estimate (dead-banded against ±2° jitter so it's steady
+        # when still, snappy on real moves); cue/progress/ok/ring are immediate. lean_scale (the live
+        # face-width ratio) is low-passed so the depth head doesn't flicker.
+        now = self._now()
+        if ring is not None:                          # a newly-covered segment → a pop + a happy bob
+            done = ring.get("done") or []
+            for i, d in enumerate(done):
+                if d and not (i < len(self._prev_done) and self._prev_done[i]):
+                    self._pops.append((i, now)); self._bob_t = now
+            self._prev_done = list(done)
+        self._ok_since = (self._ok_since or now) if ok else None
+        self._tyaw = yaw or 0.0
+        self._tpitch = pitch or 0.0
         self.cue = cue or "centre"
         self.progress = progress or 0.0
         self.ok = bool(ok)
-        if self._anim is None:                       # a throb/pulse ticker, like Preview's
-            self._anim = GLib.timeout_add(40, lambda: (self.queue_draw(), True)[1])
+        self.ring = ring
+        if lean_scale is None:
+            self.lean_scale = None
+        else:
+            self.lean_scale = lean_scale if self.lean_scale is None else self.lean_scale + (lean_scale - self.lean_scale) * 0.3
+        self._idle = 0
+        if self._anim is None:
+            self._anim = GLib.timeout_add(1000 // 60, self._tick)   # plain 60fps timer (the frame clock added lag)
         self.queue_draw()
+
+    def _tick(self) -> bool:
+        # Self-balancing ramped ease: a gentle factor for small deltas holds steady against the ±2° pose
+        # jitter, and as a real turn makes the gap grow past ~1.6° the factor ramps up to catch it — low
+        # lag without wobble (the balance that tested well before the frame-clock/spring detour). Stops the
+        # timer when the coach is fully static (perf), resumes on the next set_pose.
+        now = self._now()
+        moving = False
+        for a, t in (("yaw", "_tyaw"), ("pitch", "_tpitch")):
+            cur, tgt = getattr(self, a), getattr(self, t)
+            d = tgt - cur
+            mag = abs(d)
+            factor = 0.06 + 0.44 * min(1.0, max(0.0, (mag - 1.6) / 4.0))
+            if mag >= 0.05:
+                setattr(self, a, tgt if mag < 0.1 else cur + d * factor)
+                moving = moving or mag > 0.25
+        self._pops = [(i, ts) for (i, ts) in self._pops if now - ts < 0.6]
+        live = (self.ring is not None) or self.ok or (0.0 < self.progress < 1.0)   # pulse/throb layers animate
+        if moving or self._pops or live:
+            self._idle = 0
+            self.queue_draw(); return True
+        self._idle += 1
+        if self._idle <= 2:
+            self.queue_draw(); return True
+        self._anim = None                              # fully idle → stop the timer; set_pose restarts it
+        return False
 
     def stop(self) -> None:
         if self._anim is not None:
             GLib.source_remove(self._anim); self._anim = None
 
     def _draw(self, area, cr, W, H):
-        coachmod.draw(cr, W, H, yaw=self.yaw, pitch=self.pitch, cue=self.cue,
-                      progress=self.progress, ok=self.ok, accent=self.accent,
-                      dark=self.dark, t=time.monotonic() - self._t0)
+        now = self._now()
+        # blink every ~4.5s while scanning (not on the done card)
+        blink = 0.0
+        if self.ring is not None and not self.ok:
+            ph = now % 4.5
+            if ph < 0.16:
+                blink = math.sin(ph / 0.16 * math.pi)
+        # a small damped happy-bob the instant a segment is earned
+        bob, ba = 0.0, now - self._bob_t
+        if 0.0 <= ba < 0.5:
+            bob = -math.sin(ba / 0.5 * math.pi) * math.exp(-ba * 4.0) * min(W, H) * 0.022
+        # the eyes glance toward the next target (friendly "look here")
+        gx = gy = 0.0
+        act = self.ring.get("active") if self.ring else None
+        if act is not None and self.ring.get("segs") and 0 <= act < len(self.ring["segs"]):
+            seg = self.ring["segs"][act]
+            gx = max(-1.0, min(1.0, seg[0] / 28.0)) * 5.0
+            gy = -max(-1.0, min(1.0, seg[1] / 24.0)) * 5.0
+        done_all = self.ok and self.ring is None
+        check_age = (now - self._ok_since) if (done_all and self._ok_since is not None) else None
+        pops = [(i, now - ts) for (i, ts) in self._pops]
+        coachmod.draw(cr, W, H, yaw=self.yaw, pitch=self.pitch, cue=self.cue, progress=self.progress,
+                      ok=self.ok, accent=self.accent, dark=self.dark, t=now, ring=self.ring,
+                      lean_scale=self.lean_scale, done_all=done_all, pops=pops, check_age=check_age,
+                      blink=blink, bob=bob, glance=(gx, gy))
 
 
 class CoverageView(Gtk.DrawingArea):
@@ -508,6 +466,22 @@ def _pill(text: str = "", cls: str = "") -> Gtk.Label:
 
 
 ARROW_ANGLE = {"left": math.pi, "right": 0.0, "up": -math.pi / 2, "down": math.pi / 2}
+
+
+def _pose_err(cue, pose, target) -> float:
+    """How far the live head is from the target along the cue's axis, in arrival-band units
+    (0 = on target, 1 = at the band edge). inf when there is no live pose, so callers treat
+    'unknown' as 'far'."""
+    if pose is None or target is None:
+        return float("inf")
+    from .engine.calibration import pose_tolerance
+    ty, tp = pose_tolerance(target)
+    ex, ey = abs(target[0] - pose[0]) / ty, abs(target[1] - pose[1]) / tp
+    if cue in ("left", "right"):
+        return ex
+    if cue in ("up", "down"):
+        return ey
+    return max(ex, ey)
 
 
 def cue_direction(cue, pose=None, target=None, prev=None):
@@ -1205,7 +1179,7 @@ class CalibrateWindow(_Shell):
 
     CUE_WORD = {"centre": "Look at the centre", "up": "Look up", "down": "Look down", "away": "Lean back",
                 "closer": "Lean in", "tilt": "Tilt your head", "left": "Turn left",
-                "right": "Turn right", "light": "Change the light",
+                "right": "Turn right",
                 "upleft": "Up and left", "upright": "Up and right",
                 "downleft": "Down and left", "downright": "Down and right"}
 
@@ -1222,6 +1196,7 @@ class CalibrateWindow(_Shell):
         self.coach = CoachView(pw, ph)
         self.coach.set_hexpand(True)
         self.preview = Preview(max(120, int(pw * 0.28)), max(72, int(ph * 0.28)))
+        self.preview.plain = True            # a clean self-view chip; the coach carries all guidance
         self.preview.set_halign(Gtk.Align.END); self.preview.set_valign(Gtk.Align.START)
         self.preview.set_margin_top(12); self.preview.set_margin_end(12)
         self.overlay = Gtk.Overlay(); self.overlay.set_child(self.coach)
@@ -1261,7 +1236,7 @@ class CalibrateWindow(_Shell):
         self._accent_probe = Gtk.Label(); self._accent_probe.add_css_class("accent"); self._accent_probe.set_visible(False)
         outer.append(self._accent_probe)
         self.body = outer                   # the manager app re-parents this into its own window
-        self._phase = None; self._pass_done_t = 0.0; self.sound = True
+        self._phase = None; self._pass_done_t = 0.0; self.sound = True; self._w_samples = []
         self._gsound = None
         self.win.connect("realize", self._themed)
 
@@ -1305,6 +1280,9 @@ class CalibrateWindow(_Shell):
         self._phase = phase
         self.summary.set_visible(phase == "done")
         self.bar.set_visible(False)              # the coach's hold-ring carries progress; no duplicate bar
+        # the multi-line intro text sits at the top, so push the coach down during the intro to give the
+        # text its own band (it was overlapping the shield/ring); the scan words are short and don't need it
+        self.coach.set_margin_top(118 if phase == "intro" else 0)
         self.dots.set_visible(phase != "done")
         self.count.set_visible(phase == "measuring")   # "Step N of M" only during the sweep
         self.btn_next.set_label({"intro": "Start", "measuring": "Skip pass", "done": "Finish"}.get(phase, "Start"))
@@ -1364,21 +1342,36 @@ class CalibrateWindow(_Shell):
                 self._pass_done_t = time.monotonic()
                 self._chime()
             cue = s.get("cue", "centre")
-            # the coach demonstrates the TARGET pose (display space) for the user to copy; the live
-            # camera chip carries no cue overlay. Works for both the guided and ring styles — the
-            # ring's active segment is just the current target.
-            tgt = s.get("target") or (0.0, 0.0)
-            self.coach.set_pose(tgt[0], tgt[1], cue, s.get("progress", 0.0), bool(ok))
+            # Merged Face-ID scan (ring_segs present): the shield MIRRORS the user's live head estimate
+            # (CoachView eases it, smoothing jitter) and the coverage ring shows what's left, with an
+            # arrow to the next direction. Classic guided/condition passes (no ring): the shield
+            # DEMONSTRATES the target pose for the user to copy.
+            # depth (lean) passes: feed the coach the LIVE face-width ratio so the shield mirrors the
+            # user's distance. Baseline = median width from the ordinary directional poses.
+            box = s.get("box"); box_w = box[2] if box else None
+            if box_w and cue not in ("closer", "away") and len(self._w_samples) < 80:
+                self._w_samples.append(box_w)
+            base_w = sorted(self._w_samples)[len(self._w_samples) // 2] if self._w_samples else None
+            lean_scale = (box_w / base_w) if (cue in ("closer", "away") and base_w and box_w) else None
+            ring_segs = s.get("ring_segs")
+            if ring_segs is not None:
+                pose = s.get("pose") or (0.0, 0.0)
+                ring = {"segs": ring_segs, "done": s.get("ring_done") or [], "active": s.get("ring_active")}
+                self.coach.set_pose(pose[0], pose[1], cue, s.get("progress", 0.0), bool(ok), ring=ring, lean_scale=lean_scale)
+            else:
+                tgt = s.get("target") or (0.0, 0.0)
+                self.coach.set_pose(tgt[0], tgt[1], cue, s.get("progress", 0.0), bool(ok))
             self.preview.set_cue(None, False, 0.0)
-            # the word follows the arrow (rule 5: direction is decided only in cue_direction, no new sign):
-            # "Ease back a little" on an overshoot, "Hold still" once on-target and filling, else the cue.
+            # The sliding shield + the glowing segment + the amber come-back arrow now carry the spatial
+            # guidance, so the word stays SHORT and only reinforces the state: "Hold…" on target, "Too
+            # far" past it, else the short cue. (rule 5: direction decided only in cue_direction.)
             direction = cue_direction(cue, s.get("pose"), s.get("target"))
             opp = {"left": "right", "right": "left", "up": "down", "down": "up"}
             overshoot = direction is not None and direction == opp.get(cue)
-            if overshoot:
-                self.word.set_label("Ease back a little")
-            elif ok and 0.0 < s.get("progress", 0.0) < 1.0:
-                self.word.set_label("Hold still…")
+            if ok and 0.0 < s.get("progress", 0.0) < 1.0:
+                self.word.set_label("Hold…")
+            elif overshoot:
+                self.word.set_label("Too far")
             else:
                 self.word.set_label(s.get("text") or self.CUE_WORD.get(cue, ""))
             # the arrow + ring convey the guidance; the pill appears only for a problem, else hides

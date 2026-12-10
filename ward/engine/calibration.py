@@ -5,7 +5,7 @@ user's real conditions afterwards.
 Two mechanisms:
 
 1. **The session** (`ward calibrate`, and the end of enrollment). A few guided passes
-   (look at the screen, at the keyboard, lean back, lean in, tilt, turn, change the light)
+   (look at the screen, at the keyboard, lean back, lean in, tilt, turn)
    while the lab evaluator measures every frame set: the fused live embedding's raw and
    whitened distance to the store, per spectrum. From those genuine distances:
        gate            = clamp(p95(raw) + MARGIN, GATE_MIN, GATE_MAX)
@@ -47,7 +47,7 @@ REFRESH_STEP = 0.20                  # max relative change of the whitening thre
 # (key, text, cue, condition) — the condition is checked on the DISPLAY-space pose (gui.to_display
 # applied once by the caller: display yaw > 0 = the user turned to their right as they see it in
 # the mirrored preview) and on the face width relative to the "screen" pass. None = any pose.
-#   cue: what the window draws — "centre" | "down" | "away" | "closer" | "tilt" | "left" | "right" | "light"
+#   cue: what the window draws — "centre" | "down" | "away" | "closer" | "tilt" | "left" | "right"
 PROMPTS = [
     ("screen",   "Look at the middle of the screen, as you normally sit.",                 "centre", {"yaw": (-10, 10), "pitch": (-10, 10)}),
     ("keyboard", "Look down at the keyboard, the way you do when a sudo prompt appears.",   "down",   {"pitch": (-90, -7)}),
@@ -56,7 +56,6 @@ PROMPTS = [
     ("tilt",     "Tilt your head a little to one side.",                                    "tilt",   {"roll_abs": (7, 90)}),
     ("left",     "Turn your head to the left, eyes on the screen.",                         "left",   {"yaw": (-90, -9)}),
     ("right",    "Turn your head to the right.",                                            "right",  {"yaw": (9, 90)}),
-    ("light",    "If you can, change the light now: lamp on or off, or shade the window.",  "light",  None),
 ]
 # a CONDITION (glasses, headset, night…) needs only a short sweep on top of the full enrolment
 NEED_FRAMES = 20                     # frame sets satisfying a pass before it is complete
@@ -68,32 +67,34 @@ PASS_TIMEOUT_S = 15.0                # then move on with what was measured
 # yaw < 0 = the user turns to THEIR left (matches the enrollment hint the user already likes).
 SETUP_POSES = [
     ("C/level", "centre", "Look here",      (0.0,   0.0)),
-    ("C/up",    "up",     "Look up",        (0.0,  18.0)),    # was +15 — deeper so an off-angle look-up matches
-    ("C/down",  "down",   "Look down",      (0.0, -24.0)),    # was -18 — people look down at a laptop; go further
+    ("C/up",    "up",     "Look up",        (0.0,  12.0)),    # 15→18→12: the nose-ratio pitch estimate saturates & INVERTS past ~+12° on a low (laptop) camera — a +18 target was unreachable, so the user kept pushing up until the estimate flipped negative. +12 is holdable in-range.
+    ("C/down",  "down",   "Look down",      (0.0, -20.0)),    # -18→-24→-20: now that targets are neutral-relative (gui.guided_setup measures the user's resting pitch and re-centres), -24 of real down-look was a stretch on a low camera; -20 is reachable and still deep
     ("L1/level","left",   "Turn left",      (-28.0, 0.0)),    # was -20 — a real turn, still below the dlib ~30-35° knee
     ("R1/level","right",  "Turn right",     (28.0,  0.0)),    # was +20
     ("C/close", "closer", "Lean in — fill the circle",   (0.0, 0.0)),
     ("C/back",  "away",   "Lean back",                        (0.0, 0.0)),
-    ("C/level2","light",  "Change your light — lamp on/off, or turn to a window", (0.0, 0.0)),
 ]
+# NOTE: a "change your light" pass was removed — asking people to turn a lamp on/off or move to a
+# window mid-enrol is not something they can do at the computer, and it blocked the sweep. Varied
+# lighting is covered by the rolling refresh (calibration accepts across real daily light) instead.
 CONDITION_POSES = [p for p in SETUP_POSES if p[1] in ("centre", "down", "left", "right")]   # glasses/headset: 4 short passes
 
 # The segmented coverage ring (`ward enroll --style ring`): same capture/build backend, Face-ID-style
 # visuals. An ellipse of eight directions — yaw ±28, up +18 / down −24, the same reliable extents as
-# SETUP_POSES — plus the frontal hub, then the shared lean/light tail. Display space (yaw < 0 = the
+# SETUP_POSES — plus the frontal hub, then the shared lean tail. Display space (yaw < 0 = the
 # user's left, pitch > 0 = up), diagonal values are 0.707 × the axis radius. Every cue is in
 # DIRECTIONAL_CUES so each segment's frames are pose-filtered to it; labels carry no "2" (build fold).
 RING_POSES = [
     ("R/centre", "centre",    "Look here",             (0.0,   0.0)),
     ("R/e",      "right",     "Turn right",            (28.0,  0.0)),
-    ("R/ne",     "upright",   "Up and to the right",   (19.8,  12.7)),
-    ("R/n",      "up",        "Look up",               (0.0,   18.0)),
-    ("R/nw",     "upleft",    "Up and to the left",    (-19.8, 12.7)),
+    ("R/ne",     "upright",   "Up and to the right",   (19.8,  10.0)),
+    ("R/n",      "up",        "Look up",               (0.0,   12.0)),
+    ("R/nw",     "upleft",    "Up and to the left",    (-19.8, 10.0)),
     ("R/w",      "left",      "Turn left",             (-28.0, 0.0)),
     ("R/sw",     "downleft",  "Down and to the left",  (-19.8, -17.0)),
-    ("R/s",      "down",      "Look down",             (0.0,  -24.0)),
+    ("R/s",      "down",      "Look down",             (0.0,  -20.0)),
     ("R/se",     "downright", "Down and to the right", (19.8,  -17.0)),
-] + SETUP_POSES[-3:]       # the shared lean-in / lean-back / change-light tail
+] + SETUP_POSES[-2:]       # the shared lean-in / lean-back tail
 
 
 def satisfied(cond: dict | None, yaw, pitch, roll, face_w, baseline_w) -> bool | None:
@@ -380,37 +381,65 @@ def refresh(st) -> dict:
     return out
 
 
-POSE_TOLERANCE_DEG = 10.0           # arrival band per axis: samples start counting ~2° sooner so a pose fills faster and feels less fussy; still >> estimator ±4° noise and < the 18° nearest inter-pose gap
+POSE_TOLERANCE_DEG = 12.0           # arrival band per axis: widened 10→12 so a pose fills without the user having to hit the exact angle (it felt fussy — you couldn't tell if you were short of or past the target); still >> estimator ±4° noise and < the 18° nearest inter-pose gap
 POSE_TOLERANCE_COARSE_DEG = 14.0    # the YuNet 5-point pose (no dlib) is noisier than dlib's 68-point, so at 10° a still head keeps ticking out of band and a hold drags; 14° fits that jitter and still sits below the 18° inter-pose gap
+POSE_TOLERANCE_PITCHED_YAW_DEG = 18.0   # YAW band for a PITCHED pose (|target pitch| ≥ 8°): the ratio yaw couples with pitch and over-reads to one side, so up/down/diagonal poses need a looser yaw band to stay reachable (see pose_tolerance)
 DIRECTIONAL_CUES = ("centre", "up", "down", "left", "right", "upleft", "upright", "downleft", "downright")
+
+# Up-ratio saturation. The chin-free pitch proxy is the nose tip's position between the eye and
+# mouth lines (ratio ~0.53 at the generic neutral; LOWER = looking up). On a low laptop camera the
+# resting face already sits far up that range, and past a point looking up further makes the nose
+# ratio *reverse* (foreshortening) instead of dropping — so the displayed "up" pitch stops rising
+# and then inverts negative, and no up-ward pose can be held. Measured on two real enrol recordings:
+# the session where "up" worked rested at a pitch ratio of ~0.43 (min 0.38); the session where "up"
+# was unreachable rested at ~0.28 (p75 0.31). 0.34 sits cleanly in that gap. When the resting ratio
+# is below it, the up-ward poses are dropped for that enrol — the down/horizontal poses (which read
+# fine on a low camera) carry the coverage rather than leaving the user fighting an impossible pose.
+UP_SATURATION_RATIO = 0.34
+
+
+def up_saturated(neutral_pitch_ratio) -> bool:
+    """True when the user's resting nose-ratio leaves no headroom to look up (see UP_SATURATION_RATIO)."""
+    return neutral_pitch_ratio is not None and neutral_pitch_ratio < UP_SATURATION_RATIO
+
+
+def without_up_poses(poses):
+    """Drop the up-ward directional poses (positive display-space pitch) — unreachable when the
+    camera/posture saturates the up ratio. Keeps centre, down, horizontal and the lean tail."""
+    return [p for p in poses if not (p[1] in DIRECTIONAL_CUES and p[3][1] > 0)]
 
 
 NEED_SAMPLES = 9                     # usable embeddings a GUIDED (8-pose) pass collects: 4 model + 3 held out → pools 24/spectrum
 RING_NEED_SAMPLES = 8                # ring (12 poses) feeds the SAME pooled gate from more poses, so each holds less: 4 model + 2 held out → pools 24/spectrum
-LIGHT_PASS_MIN_S = 4.0               # the "change the light" pass stays open long enough to actually do it
 
 
-def pose_tolerance(target) -> tuple[float, float]:
-    """Flat per-axis arrival band around a display-space target. With the deeper SETUP_POSES
+def pose_tolerance(target, tol: float | None = None) -> tuple[float, float]:
+    """Per-axis arrival band (yaw, pitch) around a display-space target. With the deeper SETUP_POSES
     targets a resting head can no longer satisfy an angular pose (frontal vs ±28 yaw = 28° >> 10;
     level pitch ≈ -4 vs +18 = 22° >> 10), so the old 0.6*|target| guard — which let a 15° look-up
     be satisfied by a level head, and let the user stop at ~40 % of the turn — is no longer needed.
-    10° sits above the pose estimator's own ~±4° noise and below the 18° nearest inter-pose gap, lets
-    samples start banking while the head is still settling (less fussy), and stays above the neutral
-    head's pitch (≈ -4°) so the centre pose still accepts a level head."""
-    return (POSE_TOLERANCE_DEG, POSE_TOLERANCE_DEG)
+    `tol` sets the base band (the dlib-less 5-point path passes the wider coarse band). The base sits
+    above the estimator's own ~±4° noise and below the nearest inter-pose gap.
+
+    A PITCHED pose (|target pitch| ≥ 8°) gets a WIDER YAW band: the chin-free ratio yaw couples with
+    pitch and over-reads toward one side (measured on a real enrol — a straight-up look read +22° yaw;
+    a down-left turn barely reached its target), so an up/down/diagonal pose otherwise can't be held.
+    18° stays above that ~10-20° coupling yet below the frontal gap — the diagonal yaw targets are
+    ±19.8, so a frontal face (yaw 0) is still rejected. Pitch keeps the base band: it is the reliable
+    axis on a low camera."""
+    base = POSE_TOLERANCE_DEG if tol is None else tol
+    ty = max(base, POSE_TOLERANCE_PITCHED_YAW_DEG) if abs(target[1]) >= 8.0 else base
+    return (ty, base)
 
 
 def pose_ok(pose, target, tol: float | None = None) -> bool:
     """The one predicate for 'this display pose is at the target' (window progress and model
-    selection). `tol` overrides the arrival band — the window passes the wider coarse band on the
-    dlib-less 5-point path so the live check and usable_rows() below agree."""
+    selection). `tol` overrides the base arrival band — the window passes the wider coarse band on
+    the dlib-less 5-point path so the live check and usable_rows() below agree. Pitched poses get a
+    wider YAW band (see pose_tolerance)."""
     if pose is None:
         return False
-    if tol is None:
-        ty, tp = pose_tolerance(target)
-    else:
-        ty = tp = tol
+    ty, tp = pose_tolerance(target, tol)
     return abs(pose[0] - target[0]) <= ty and abs(pose[1] - target[1]) <= tp
 
 

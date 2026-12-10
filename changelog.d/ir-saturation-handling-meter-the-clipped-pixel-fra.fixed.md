@@ -1,0 +1,1 @@
+- IR saturation handling: meter the clipped-pixel fraction, flag a clipping face as "blown" even when its mean is mid-band (so the engine guides the user back), and cap exposure down on cameras with manual control

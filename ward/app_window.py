@@ -17,7 +17,7 @@ import gi
 gi.require_version("Gtk", "4.0"); gi.require_version("Adw", "1")
 from gi.repository import Adw, GLib, Gtk  # noqa: E402
 
-from . import appdata, appui, attempts as att, health  # noqa: E402,F401
+from . import __version__, appdata, appui, attempts as att, health  # noqa: E402,F401
 from .app import (  # noqa: E402,F401
     CAMERA_CMDS, CONDITIONS, ENROL, PROFILE_TEXT, child_env, describe_stats, setup_steps, ward_cmd, priv_cmd, strip_ansi,
 )
@@ -131,7 +131,7 @@ class Runner:
         if self.busy:
             self.console.write("… a command is still running\n"); return False
         cmd = priv_cmd(argv) if privileged else ward_cmd(argv)
-        self.console.write(f"$ {'sudo ' if privileged and not ROOT else ''}ward {' '.join(argv)}\n")
+        self.console.write(f"$ {'🔑 ' if privileged and not ROOT else ''}ward {' '.join(argv)}\n")
         appui._set_pill(self.console.state, "running", "accent")
         if self.on_start and not capture:
             self.on_start()
@@ -194,13 +194,14 @@ class App(Adw.Application):
         self.console = Console()
         self.runner = Runner(self.console, on_start=lambda: self.console_btn.set_active(True))
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        header = Adw.HeaderBar(); header.set_title_widget(Adw.WindowTitle(title="Ward", subtitle="face unlock"))
+        header = Adw.HeaderBar(); header.set_title_widget(Adw.WindowTitle(title="Ward", subtitle=f"face unlock · v{__version__}"))
         refresh = Gtk.Button(icon_name="view-refresh-symbolic"); refresh.set_tooltip_text("Refresh"); refresh.connect("clicked", lambda *_: self.refresh(people=self.people is not None))
         header.pack_end(refresh)
         self.console_btn = Gtk.ToggleButton(icon_name="utilities-terminal-symbolic"); self.console_btn.set_tooltip_text("Show the command output")
         header.pack_end(self.console_btn)
         root.append(header)
         self.stack = Gtk.Stack(); self.stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
+        self.stack.set_transition_duration(200)   # tuned, consistent page crossfades
         side = Gtk.StackSidebar(); side.set_stack(self.stack); side.set_size_request(180, -1); self.side = side
         body = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
         body.append(side)
@@ -296,6 +297,13 @@ class App(Adw.Application):
             r.add_prefix(Gtk.Image.new_from_icon_name(icon))
         if suffix is not None:
             r.add_suffix(suffix)
+            # a bare DropDown/Switch suffix carries no accessible name of its own; label it from the row
+            # title so a screen reader announces "Policy" rather than an anonymous control.
+            try:
+                if title and hasattr(suffix, "update_property"):
+                    suffix.update_property([Gtk.AccessibleProperty.LABEL], [title])
+            except Exception:
+                pass
         if button and on_click:
             b = self._button(button, on_click, style, about=title)
             r.add_suffix(b); r.set_activatable_widget(b)
@@ -304,8 +312,29 @@ class App(Adw.Application):
     def run_cmd(self, argv, stdin_text=None, privileged=True, people=False, then_refresh=True):
         if argv and argv[0] in CAMERA_CMDS and "--text" not in argv:
             return self.camera_session(argv)
+        # refresh people only when the action actually changed the store (people=True), not just because
+        # the People page is open — an ordinary settings change shouldn't drag a (privileged) `models --json`
+        # store re-read along with it.
         self.runner.run(argv, privileged, stdin_text,
-                        on_done=(lambda rc: self.refresh(people=people or self.people is not None)) if then_refresh else None)
+                        on_done=(lambda rc: self.refresh(people=people)) if then_refresh else None)
+
+    def run_fix(self, fix):
+        """Overview 'To fix' buttons. A few health fixes are not a plain argv to shell: they need a
+        config follow-up, a password dialog, or the in-app wizard. Routing them here keeps the one-click
+        fix from half-fixing (download a model but never select it), dead-ending (ask for a password it
+        can't read on stdin), or spawning the interactive terminal setup inside a console pane."""
+        if fix[:2] == ["recogniser", "install"]:
+            # the model download alone leaves config on the missing recogniser (unlock still broken while
+            # the page reports "ready"): install, THEN switch the config to arcface so the embedder is live.
+            self.runner.run(["recogniser", "install", "-y"], True, None,
+                            on_done=lambda rc: (self.run_cmd(["recogniser", "use", "arcface"], people=True)
+                                                if rc == 0 else self.refresh()))
+            return
+        if fix[:2] == ["keyring", "enable"]:
+            return self.keyring_enable()        # opens the login-password dialog and feeds it on stdin
+        if fix and fix[0] == "setup":
+            return self.start_setup_wizard()     # the guided in-app wizard, not interactive `ward setup`
+        self.run_cmd(fix, people=True)
 
     # ---- camera sessions (registration, calibration) inside this window
     def _camera_page(self):
@@ -322,6 +351,26 @@ class App(Adw.Application):
             self.cam = cw
         return self.cam
 
+    def _go(self, name, ttype=Gtk.StackTransitionType.CROSSFADE):
+        """Switch page with a directional transition (restored to the default crossfade after): drilling
+        into the camera slides left, going back slides right — so navigation has a sense of place."""
+        self.stack.set_transition_type(ttype)
+        self.stack.set_visible_child_name(name)
+        self.stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
+
+    def _coach_fade_in(self):
+        """A soft opacity ramp so the coach settles in instead of appearing hard (reduce-motion safe:
+        Adw.TimedAnimation snaps to the end value when gtk-enable-animations is off)."""
+        try:
+            self.cam.coach.set_opacity(0.0)
+            tgt = Adw.PropertyAnimationTarget.new(self.cam.coach, "opacity")
+            anim = Adw.TimedAnimation.new(self.cam.coach, 0.0, 1.0, 260, tgt)
+            anim.set_easing(Adw.Easing.EASE_OUT_CUBIC)
+            self.cam._fade = anim          # keep a ref so it isn't GC'd mid-animation
+            anim.play()
+        except Exception:
+            self.cam.coach.set_opacity(1.0)
+
     def camera_session(self, argv):
         """Run `ward enroll|calibrate --stream-ui` with administrator rights and draw its
         window here: snapshots arrive on stdout, the buttons go back as key lines on stdin,
@@ -336,10 +385,12 @@ class App(Adw.Application):
                                  (f"Add “{cond}”" if cond else "Register") + (f" · {who}" if who else ""))
         cw._phase = None; cw._pending = False
         cw._apply({"phase": "intro", "manual_start": False, "intro_text": "Approve the administrator prompt to start the camera"})
-        appui._set_pill(cw.pill_over, "Waiting for authorisation…", "")
+        appui._set_pill(cw.pill_over, "Waiting for you to approve…", "")
         self._back_page = self.stack.get_visible_child_name() or "people"
-        self.stack.set_visible_child_name("camera"); self.side.set_sensitive(False)
-        self.console.write(f"$ {'sudo ' if not ROOT else ''}ward {' '.join(argv)}\n")
+        self._go("camera", Gtk.StackTransitionType.SLIDE_LEFT)   # drill-in slides left
+        self._coach_fade_in()                                    # the shield settles in, not a hard pop
+        self.side.set_sensitive(False)
+        self.console.write(f"$ {'🔑 ' if not ROOT else ''}ward {' '.join(argv)}\n")
         appui._set_pill(self.console.state, "running", "accent")
         try:
             proc = subprocess.Popen(priv_cmd(argv + ["--stream-ui"]), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -354,8 +405,22 @@ class App(Adw.Application):
             cw._apply(snap)
             return False
 
+        rec = os.environ.get("WARD_UI_RECORD")           # diagnostic: tee the raw snapshot stream to disk
+        rec_f = None
+        if rec:
+            try:
+                os.makedirs(rec, exist_ok=True)
+                rec_f = open(os.path.join(rec, "stream.jsonl"), "w")
+            except OSError:
+                rec_f = None
+
         def read_out():
             for line in proc.stdout:
+                if rec_f is not None:
+                    try:
+                        rec_f.write(line if line.endswith("\n") else line + "\n"); rec_f.flush()
+                    except (OSError, ValueError):
+                        pass
                 snap = dispmod.decode_snapshot(line)
                 if not snap or snap.get("phase") == "closed":
                     continue
@@ -376,7 +441,7 @@ class App(Adw.Application):
         proc = getattr(self, "cam_proc", None)
         if proc is None:
             if k in ("esc", "enter"):
-                self.stack.set_visible_child_name(getattr(self, "_back_page", "people"))
+                self._go(getattr(self, "_back_page", "people"), Gtk.StackTransitionType.SLIDE_RIGHT)
             return
         try:
             proc.stdin.write(k + "\n"); proc.stdin.flush()
@@ -401,12 +466,12 @@ class App(Adw.Application):
         then = getattr(self, "_cam_then", None)
         if then is not None:                      # a wizard step drove the camera: go back to it and report
             self._cam_then = None
-            self.stack.set_visible_child_name(getattr(self, "_back_page", "setup"))
+            self._go(getattr(self, "_back_page", "setup"), Gtk.StackTransitionType.SLIDE_RIGHT)
             self.refresh(people=True)
             then(rc)
             return False
         if rc == 0 or not seen:
-            self.stack.set_visible_child_name(getattr(self, "_back_page", "people"))
+            self._go(getattr(self, "_back_page", "people"), Gtk.StackTransitionType.SLIDE_RIGHT)
         else:                                     # it failed with the window up: keep the card, offer the way back
             self.console_btn.set_active(True)
             self.cam.btn_next.set_label("Back"); self.cam.btn_cancel.set_visible(False)
@@ -495,6 +560,8 @@ class App(Adw.Application):
             def after(rc, then=step.get("then_argv")):
                 if rc == 0 and then:
                     self.runner.run(then, on_done=lambda rc2: self._wiz_set(key, "ok" if rc2 == 0 else "failed"))
+                elif rc == 2:
+                    self._wiz_set(key, "skipped")   # e.g. emitter: no switchable LED control — IR still works, shadow test just off
                 else:
                     self._wiz_set(key, "ok" if rc == 0 else "failed")
             self.runner.run(step["argv"], on_done=after)
@@ -615,7 +682,7 @@ class App(Adw.Application):
         g = self._group(p, "To fix" if todo else "Checks", "" if todo else "Nothing needs attention.")
         for s, it in todo:
             self._row(g, it.text, s.title, level_icon(it.level), (it.fix_label or "Fix") if it.fix else None,
-                      (lambda fix=it.fix: self.run_cmd(fix)) if it.fix else None, style="suggested-action")
+                      (lambda fix=it.fix: self.run_fix(fix)) if it.fix else None, style="suggested-action")
         ex = Adw.ExpanderRow(title="All checks", subtitle=f"{sum(len(s.items) for s in rep['sections'])} items")
         for s in rep["sections"]:
             for it in s.items:
@@ -628,7 +695,10 @@ class App(Adw.Application):
         user = rep["user"]
         if self.people is None:
             g = self._group(p, "People who can unlock this login", "Face models are kept readable by root only.")
-            self._row(g, "Show people", "asks for the administrator password", "changes-prevent-symbolic", "Show", self.load_people, style="suggested-action")
+            # register directly without first unlocking the list — enrolment reveals the list on finish
+            self._row(g, "Register my face", "set up your face in one guided window", "list-add-symbolic",
+                      "Register", lambda: self.run_cmd(ENROL, people=True), style="suggested-action")
+            self._row(g, "Show people", "asks for the administrator password", "changes-prevent-symbolic", "Show", self.load_people)
             return
         g = self._group(p, "People who can unlock this login",
                         "Any registered face unlocks this account. Register only people you would give your password to.")
@@ -791,7 +861,10 @@ class App(Adw.Application):
         else:
             self._row(g, "Keep face unlock ready", "not installed — run install.sh again", "power-profile-performance-symbolic")
         g = self._group(p, "Keyring", "After a face login, unlock GNOME Keyring / KWallet with your password sealed by the encrypted disk or TPM.")
-        ks = next((it for s in rep["sections"] if s.key == "access" for it in s.items if "keyring" in it.text), None)
+        # the STATE item (enrolled / not / needs-root), not the "PAM lines were commented out" repair
+        # warning — which also contains "keyring" and otherwise latches this row onto the wrong item.
+        ks = next((it for s in rep["sections"] if s.key == "access" for it in s.items
+                   if "keyring" in it.text and "commented out" not in it.text), None)
         known = ks is not None and "needs root" not in ks.text
         enabled = bool(ks) and ks.level == "ok"
 

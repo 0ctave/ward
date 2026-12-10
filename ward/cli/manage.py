@@ -198,13 +198,16 @@ def cmd_keyring(args) -> int:
 # ------------------------------------------------------------- recogniser ----
 def _recogniser_name(cfg: dict) -> str:
     from ..engine import recognise
-    if cfg["recognition"].get("recogniser", "dlib") == "arcface":
+    kind = cfg["recognition"].get("recogniser", "dlib")
+    if kind == "arcface":
         return f"arcface:{recognise.installed_variant() or 'unknown'}"
+    if kind == "sface":
+        return "sface"
     return recognise.DLIB_NAME
 
 
 def cmd_recogniser(args) -> int:
-    """status | install [mbf|r50] | use dlib|arcface — the embedding network (DESIGN.md §6.4a)."""
+    """status | install [mbf|r50|sface] | use dlib|arcface|sface — the embedding network (DESIGN.md §6.4a)."""
     from ..engine import recognise
     cfg = cfgmod.load()
     if args.action == "status":
@@ -213,9 +216,22 @@ def cmd_recogniser(args) -> int:
         ui.info(f"arcface: {('installed, variant ' + recognise.installed_variant()) if recognise.available() else 'not installed'} ({recognise.ARCFACE_MODEL})")
         for k, pk in recognise.PACKS.items():
             ui.info(f"  {k}: {pk['name']}, {pk['size_mb']} MB")
+        ui.info(f"sface: {'installed' if recognise.sface_available() else 'not installed'} "
+                f"(128-d, {recognise.SFACE_SIZE_MB} MB, Apache-2.0) ({recognise.SFACE_MODEL})")
         return 0
     need_root("recogniser")
     if args.action == "install":
+        if args.variant == "sface":
+            if not args.yes and not ui.confirm(f"Download SFace ({recognise.SFACE_SIZE_MB} MB, Apache-2.0)?", default=True):
+                return 1
+            try:
+                recognise.install_sface(say=ui.info)
+            except Exception as e:
+                ui.fail(f"install failed: {e}"); return 1
+            ui.ok("SFace ready")
+            if cfg["recognition"].get("recogniser") != "sface":
+                ui.tip("switch with: sudo ward recogniser use sface   (then re-enroll: models from another recogniser cannot be compared)")
+            return 0
         ui.warn(recognise.LICENCE_NOTE)
         if not args.yes and not ui.confirm("Download and install it for personal use?", default=True):
             return 1
@@ -230,6 +246,8 @@ def cmd_recogniser(args) -> int:
     if args.action == "use":
         if args.variant == "arcface" and not recognise.available():
             ui.fail("ArcFace is not installed"); ui.tip("sudo ward recogniser install"); return 1
+        if args.variant == "sface" and not recognise.sface_available():
+            ui.fail("SFace is not installed"); ui.tip("sudo ward recogniser install sface"); return 1
         cfg["recognition"]["recogniser"] = args.variant
         cfgmod.save(cfg)
         ui.ok(f"recogniser = {args.variant}")

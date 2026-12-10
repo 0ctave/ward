@@ -1,21 +1,22 @@
 # Ward — Roadmap
 
-*Written 2026-09-07 against v0.2.0 + session feedback. **§0 and the milestones updated 2026-11-03 for v0.5.0 (launched).** Companion to `DESIGN.md` (what exists and why) and `README.md` (the guide). This document says what comes next, in what order, and why. The dated status log (§6a–§6e) is the running record of what landed when; the numbered plans (§1–§6) are kept as written, with shipped items marked **done**.*
+*Written 2026-09-07 against v0.2.0 + session feedback. **§0 and the milestones updated 2026-12-10 for v0.13.0.** Companion to `DESIGN.md` (what exists and why) and `README.md` (the guide). This document says what comes next, in what order, and why. The dated status log (§6a–§6e) is the running record of what landed when; the numbered plans (§1–§6) are kept as written, with shipped items marked **done**.*
 
 ## 0. Where we stand
 
-Ward is at **v0.5.0** — released 2026-10-28 and publicly launched 2026-10-29. Since this roadmap was first written (v0.2.0), the whole *fast*, most of *reliable*, and the *resident* + *app* + *packaging* work has shipped:
+Ward is at **v0.13.0** (2026-12-10). It launched at v0.5.0 (2026-10-29); since then the security posture tightened (**sudo + polkit default to `strict`**), shared-USB IR+RGB modules and a wider range of cameras are handled, and an **experimental** libcamera/IPU6 backend landed. Since this roadmap was first written (v0.2.0), the whole *fast*, most of *reliable*, and the *resident* + *app* + *packaging* work has shipped:
 
-| Area | State at v0.5.0 |
+| Area | State at v0.13.0 |
 |---|---|
 | Resident engine | **shipped** — `ward.service` keeps OpenCV/dlib/models warm; `ward-auth` is a ~30 ms client that falls back in-process when the daemon is absent; zero-capability sandbox (`systemd-analyze security` 0.9), `Type=notify` watchdog, ~200 MB flat RSS (**R4 done**; pre-warm-on-lock **R5** still open) |
 | The app | **shipped** — native GTK4/libadwaita manager (`ward`, the front door), runs as the user with every privileged action via `pkexec`/polkit (no GTK as root), and a full setup wizard drawn in-window (**U1/U2/U3 done**) |
 | Recognition | one guided enrol sets the gate from held-out frames of your own face; ArcFace optional; the whitened path was measured never to fire live → **off by default**, documented experimental (**L2 closed by decision**) |
-| Liveness | IR cross-spectrum + **bundled anti-spoof CNN** (MiniFASNetV2, **L5 done**) + motion + optional emitter shadow; single-PASS + 0-FAIL is the honest rule, spoof-lockout **off by default** (a lockout only creates DoS; the password is always there) |
+| Liveness | IR cross-spectrum + **bundled anti-spoof CNN** (MiniFASNetV2, **L5 done**) + motion + optional emitter shadow + `active_ir` (now a real strong+spoof voter, v0.13.0); single-PASS + 0-FAIL is the honest rule, spoof-lockout **off by default** (a lockout only creates DoS; the password is always there) |
+| Security posture | **sudo + polkit default to `strict`** (a strong liveness voter required to elevate — shadow / CNN / `active_ir`), login + screen-unlock stay `balanced`; per-service overrides unchanged (v0.13.0) |
 | Emitter | works by default on the reference module; found by measurement (`emitter probe`), shadow bench wired (**L1 done**) |
 | Keyring | native `pam_ward.so`; sealed login credential (host-key default / TPM2) unlocks GNOME Keyring / KWallet after a face login (**K1/K2 done**) |
 | Packaging | **`.deb` + Ubuntu PPA + Fedora COPR live; AUR primed (pending account)**; one `stage.sh` layout; CI builds the `.deb` and auto-publishes AUR/COPR on a `v*` tag (**§4.5 largely done**) |
-| Tests | **319**, no camera; portability matrix (Debian/Ubuntu/Fedora/Arch/Tumbleweed) + replay corpus, both in CI |
+| Tests | **408**, no camera; portability matrix (Debian/Ubuntu/Fedora/Arch/Tumbleweed) + replay corpus, both in CI |
 
 The original v0.2.0 snapshot (56 tests, a dim emitter, a whitened path that never accepted, ~1.5 s cold overhead, one real voter) is preserved in the dated status log below as the baseline these milestones were measured against; live latency now reads from `ward log --summary`.
 
@@ -116,7 +117,7 @@ Fix for the "press Enter" surfaces: a `behaviour.retry_on_empty_password` note i
 
 ### 4.3 Cameras
 
-- **libcamera-only sensors** (Intel IPU6 on 2023+ laptops): no V4L2 node for the RGB sensor; IR modules usually stay UVC. Plan: IR-only profile B works; document `v4l2-relayd`/libcamerify for RGB; refuse `v4l2loopback` remains (spoof surface).
+- **libcamera-only sensors** (Intel IPU6 on 2023+ laptops — recent XPS, ThinkPad X1, Meteor/Lunar Lake): no V4L2 capture node; IR modules usually stay UVC. **Experimental libcamera backend done (v0.13.0) — UNVERIFIED on real hardware:** `engine/libcamera_capture.py` (lazy-import, fail-open) wired via `cameras.is_libcamera_device`/`_open_one`, needs the libcamera stack + PipeWire (`python3-libcamera` is Ubuntu 23.10+/recent Debian only); binding calls and the pixel-format byte order are flagged `# ASSUMPTION:` until confirmed on a real IPU6 laptop. `docs/usage.md` has the "IPU6 / MIPI cameras (experimental)" section. IR-only profile B still works as the simple path; `v4l2loopback` stays refused (spoof surface).
 - **PipeWire camera portal**: root PAM helper cannot use the portal; the daemon (R4) could later be a PipeWire client so browsers and Ward share the camera instead of "busy".
 - **Multiple IR modules**: `cameras.pick_pair` prefers the same USB module; add a `ward cameras` command to list, test and choose.
 
@@ -175,9 +176,11 @@ Ward is **convenience-grade authentication with a password behind it**, on a 2D 
 | Level | Recognition | Liveness | Learning | Use |
 |---|---|---|---|---|
 | `convenience` (today's behaviour) | raw ≤ 0.40 or whitened path | ≥ 1 PASS, 0 FAIL | on | lock screen on a private laptop |
-| `balanced` (**new default**) | raw ≤ 0.40 or whitened; `require_rgb_match` when RGB is bright | ≥ 2 PASS, 0 FAIL — until a second real voter exists this means *cross + motion* (move your head) or *cross + shadow* | on, strict novelty | lock screen, sudo |
-| `strict` | raw ≤ 0.35, RGB match required, no whitened path | 2 PASS including one of shadow/CNN; disabled if neither is available | off | polkit, keyring release (K1), shared machines |
+| `balanced` (**default for login + screen-unlock**) | raw ≤ 0.40 or whitened; `require_rgb_match` when RGB is bright | ≥ 1 PASS, 0 FAIL (the honest rule — one voter stands between a print and an accept) | on, strict novelty | lock screen, screen unlock |
+| `strict` (**default for sudo + polkit** since v0.13.0) | raw ≤ 0.35, RGB match required, no whitened path | one PASS from a STRONG voter — shadow / CNN / `active_ir` (the last a hardware-rooted IR challenge, now a real strong+spoof voter) | off | sudo, polkit, keyring release (K1), shared machines |
 | `off` | — | — | — | per-service opt-out (e.g. `login` on ttys) |
+
+**Why sudo + polkit default to `strict` (v0.13.0).** The 2-D ceiling is real: on a flat sensor a good printed photo *can* pass `balanced` liveness. Elevation therefore requires a strong liveness voter (shadow, the anti-spoof CNN, or the `active_ir` challenge), so a static 2-D photo is not enough; login and screen-unlock stay `balanced`. Relax per service with `ward tune policy` / Settings (`security.policy_sudo` / `policy_polkit` = `balanced`).
 
 **Rate limiting.** `lockout_failures` gets implemented: N liveness FAILs (spoof signals, not "no face") within 10 min → face disabled for 15 min for that user, with a notification and a log line. Password unaffected. Default N = 3 on `balanced`.
 
@@ -253,6 +256,10 @@ Measured in the log: **~92 % of accepts carry exactly one PASS** (cross-spectrum
 
 - **2026-10-29 (launch)** — **published**: `.deb` on the GitHub release, **Ubuntu PPA** `ppa:0ctave/ward` (noble), **Fedora COPR** `0ctave/ward`; **AUR** primed, waiting on account registration reopening. Release & changelog tooling (`tools/release.py`, conflict-free `changelog.d/` fragments), auto-publish workflow on a `v*` tag, PPA lint fixes + COPR `make_srpm` (`.copr/Makefile`). Pinned release Discussion; Show HN / per-distro launch posts. 319 tests.
 
+## 6f. Status log — launch → v0.13.0
+
+- **2026-12-10 (v0.13.0)** — broad review + release pass. **Security posture:** sudo + polkit now DEFAULT to `strict` (a strong liveness voter — shadow / CNN / `active_ir` — required to elevate, tighter against a 2-D photo); login + screen-unlock stay `balanced`; per-service overrides unchanged (`security.policy_sudo/polkit/login/unlock`, `ward tune policy`, Settings). `active_ir` is now a real strong + spoof voter (was inert). The 2-D ceiling stays honestly stated: a print can pass `balanced` — that is exactly why elevation defaults to strict. **Shared-USB IR+RGB cameras** (issue #31 class): the auth loop reads unpaired (`read_set(pair_drop=False)`) and dedups by frame time, so RGB recognition + anti-spoof are no longer starved on a one-USB-bus module; `cross_spectrum` still ABSTAINs on a stale IR/RGB pair, so liveness stays strictly simultaneous. **Liveness-hold window:** once recognised and asked to move, the recognition window extends to the full hard timeout, so there is time to see the hint and act. **Camera breadth:** IR-open-fails → RGB carries the attempt (fail soft); gain-based exposure steering when a camera exposes gain but not exposure; the IR-emitter helper download matches the CPU arch; install.sh offers the `video` group; emitter probe reports "no switchable control" as a non-failure. **Experimental libcamera/IPU6 backend** (`engine/libcamera_capture.py`, lazy-import, fail-open) for MIPI/IPU6 webcams with no `/dev/video` node — UNVERIFIED on real hardware (binding calls + pixel-format byte order flagged `# ASSUMPTION:`); optional, distro-packaged (no new core dependency). **UI:** Overview one-click fixes route correctly (ArcFace install+select, keyring→dialog, setup→wizard); `ward setup` registration uses the ring style; the dead `Preview` cue/ring overlay was removed; dropdown/switch accessibility labels. **408 tests.** Deferred (need a GUI to verify): reduce-motion gating + a non-colour ring-segment cue in the coach; `doctor` surfacing the negotiated capture mode (#4); the full 3-way emitter-probe result (#5).
+
 ## 7. Milestones
 
 **Shipped**
@@ -263,13 +270,14 @@ Measured in the log: **~92 % of accepts carry exactly one PASS** (cross-spectrum
 | **0.3.0** | 2026-09-09 | *Fast & visible, and yours:* parallel camera open + early reject (R1–R3, R7), `ward log` + doctor opinions + desktop file (U5–U7), one guided enrol-and-calibrate, identities & conditions, pluggable recogniser incl. ArcFace, native `pam_ward.so` + keyring unlock (K0–K2), policy presets + lockout, replay harness (L7), the app (CLI-driven), compatibility matrix |
 | **0.4.0** | 2026-10-25 | *Reliable & resident:* the **resident daemon** (R4, sandbox + watchdog), the **graphical manager app + in-window wizard** (U1/U2/U3 via pkexec), **anti-spoof CNN** active (L5), night-unlock fix, wider-angle honest enrol, accuracy **benchmarks**, a security audit, distro packaging + CI |
 | **0.5.0** | 2026-10-28 | *Launch-ready:* train/serve embed fix, setup steers around missing dlib, PAM 2FA/keyring-scope hardening, install docs lead with packages, **PPA/COPR/.deb live**, release & changelog tooling |
+| **0.13.0** | 2026-12-10 | *Posture & breadth:* sudo + polkit default to **strict** (strong-voter elevation), `active_ir` a real strong+spoof voter; **shared-USB IR+RGB** modules no longer starve the RGB stream; the liveness-hold window extends to the full hard timeout; wider **camera breadth** (RGB-carry fallback, gain-based exposure steering, `video` group, arch-matched emitter helper); an **experimental libcamera/IPU6** backend (unverified on hardware); UI fixes (correct Overview one-click fixes, ring-style setup register, a11y labels) |
 
 **Remaining** (themes re-pointed at what is genuinely left; keyring and the daemon shipped earlier than the original plan expected)
 
 | Version | Theme | Contents | Exit criterion |
 |---|---|---|---|
 | **0.6** | everywhere it installs | **AUR published** · pam-auth-update (Debian) + authselect + SELinux (Fedora) profiles (§4.1) · greeter matrix verified on Plasma 6 / SDDM / swaylock (§4.2) · NixOS module | installs **and authenticates** from a package on four distros; §4.2 has no "to verify" row |
-| **0.7** | measured accuracy & snappier | **pre-warm on lock** (R5) · OpenCV-only **SFace** engine measured vs dlib (§4.4) · a real **spoof corpus** → `doctor --spoof`, FAIL_P from data (L5 tail) · ArcFace impostor `ARCFACE_RADIUS` with a second subject · `ward report` (anon hw/calibration → module DB) | accept < 500 ms at the lock screen; lab FRR < 2 % day+night, spoof corpus 0 accepts |
+| **0.7** | measured accuracy & snappier | **pre-warm on lock** (R5) · OpenCV-only **SFace** engine measured vs dlib (§4.4) · a real **spoof corpus** → `doctor --spoof`, FAIL_P from data (L5 tail) · ArcFace impostor `ARCFACE_RADIUS` with a second subject · **verify the experimental libcamera/IPU6 backend on real hardware** (§4.3) · deferred coach/UI items (reduce-motion gating + a non-colour ring-segment cue, `doctor` surfacing the negotiated capture mode) · `ward report` (anon hw/calibration → module DB) | accept < 500 ms at the lock screen; lab FRR < 2 % day+night, spoof corpus 0 accepts |
 | **1.0** | done | **L6** emitter-differential imaging · a full docs pass · the security policy published as a standalone page | six months of use without a lockout or a false accept on the lab corpus |
 
 Each milestone ends with the three checks that already exist: tests green, `ward doctor` clean, `ward lab` summary attached to the release notes.

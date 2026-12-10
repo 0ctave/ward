@@ -35,6 +35,20 @@ IR frames are naturally dim (a lit face on a dark background), so a naïve "too 
 rejects them. Ward meters the **face region**, not the whole frame, and knows what a working IR image
 looks like.
 
+Where both cameras sit on **one USB bus**, the fast IR stream can starve the slow colour one, leaving
+recognition and the anti-spoof CNN nothing to work with. Ward reads the two streams independently
+instead of discarding a frame whenever its partner lags, so the colour path keeps up — while the
+cross-spectrum liveness check still insists on a genuinely *simultaneous* IR/colour pair and abstains
+if the two frames drifted apart in time.
+
+Some recent laptops (newer XPS, ThinkPad X1, Meteor/Lunar Lake machines with IPU6/MIPI sensors)
+expose **no `/dev/video` capture node at all** — the sensor is reachable only through libcamera. Ward
+has an **experimental** libcamera backend for these; it needs the distro's libcamera stack plus
+PipeWire (and `python3-libcamera`, packaged on Ubuntu 23.10+ and recent Debian). It is unverified on
+real hardware so far — see the "IPU6 / MIPI cameras (experimental)" section of
+[usage.md](usage.md). On a conventional USB/UVC webcam nothing changes and no extra packages are
+needed.
+
 ## 2. Make the emitter actually fire
 
 This is the **#1 cause of "works sometimes."** On Windows the driver switches the IR LEDs on; on
@@ -103,10 +117,23 @@ IR-only night unlocks.
   *physical* artifacts of a camera filming a screen or print (moiré, reflection, lack of depth). It
   passes real faces, fails only a confident repeated spoof, and otherwise abstains. (It does **not**
   catch a *digitally* re-encoded image — that's the IR layer's job; see `ward benchmark redteam`.)
-- **Motion** — a real head moves like a 3D object; a photo or screen moves like a flat plane.
+- **Motion** — a real head moves like a 3D object; a photo or screen moves like a flat plane. When a
+  still face is recognised but this voter is waiting for movement, Ward stretches the attempt to its
+  full timeout so there is time to see the "move your head" hint and act before the password prompt.
 - **Emitter-modulation shadow test** — compares the face with the IR LED on vs off; the way shadows
   shift reveals 3D shape. Enabled once `ward emitter toggle-bench` proves the LED switches fast
   enough.
+- **Active-IR challenge** (opt-in) — drives the LED through a *random* on/off sequence and checks the
+  face brightness tracks it; a digital replay can't predict the pattern. Hardware-rooted, so it counts
+  as a strong voter for the `strict` services above.
+
+**Different services, different bars.** Screen *unlock* and the login greeter default to the `balanced`
+preset — one PASS, no FAILs — which is right for a convenience unlock but, being a 2D system, can in
+principle be beaten by a flat printed photo. So **`sudo` and polkit default to `strict`**:
+elevating a privilege additionally requires a PASS from a *strong* voter (the shadow test, the
+anti-spoof CNN, or an active-IR challenge), not cross-spectrum alone. You can relax or tighten any
+service with `ward tune policy …` or the app's Settings page (`security.policy_sudo` /
+`policy_polkit` / `policy_login` / `policy_unlock` in `config.toml`).
 
 You can measure all of this on public datasets and against your own frames with `ward benchmark`.
 
@@ -144,7 +171,9 @@ faces, emitter-lit liveness, and a specified false-accept rate of 1 in 100 000. 
 
 Ward is a **2D** system — no depth sensor. It defeats phone-screen photos and darkness; it does
 **not** claim to defeat a high-quality printed infrared photograph, and **identical twins defeat any
-2D face system**, Windows Hello included. A strong look-alike is kept out by the gate: keep a tight
+2D face system**, Windows Hello included. This 2D ceiling is exactly why `sudo` and polkit default to
+`strict` (see §6): a print can slip past `balanced`, so elevating a privilege demands a strong
+liveness voter on top of recognition. A strong look-alike is kept out by the gate: keep a tight
 `certainty`, turn on `require_rgb_match`, and measure the relative in `ward lab` before trusting the
 device in a shared household.
 

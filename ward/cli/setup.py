@@ -113,7 +113,7 @@ def cmd_setup(args) -> int:
 
     ui.section(f"4/{steps} Register")
     if ui.confirm("Register your face now? (one guided window: it registers and tunes the gate in a single sweep)", default=True):
-        for k, v in (("fresh", False), ("all", False), ("selfcheck", True), ("guided", False), ("profile", False), ("classic", False), ("identity", ""), ("add", "")):
+        for k, v in (("fresh", False), ("all", False), ("selfcheck", True), ("guided", False), ("profile", False), ("classic", False), ("identity", ""), ("add", ""), ("style", "ring")):
             setattr(args, k, getattr(args, k, v))
         cmd_enroll(args)
         ui.tip("later: `sudo ward enroll --add glasses` (a short sweep) · another person: `sudo ward enroll --identity NAME`")
@@ -153,14 +153,22 @@ def antispoof_available() -> bool:
 
 # ---------------------------------------------------------------- emitter ----
 def emitter_install() -> None:
+    import platform
     import tempfile
     import urllib.request
+    # linux-enable-ir-emitter ships per-arch prebuilt assets; match the running machine instead of
+    # assuming x86-64 (the reference machine), so an ARM laptop gets a clear message, not a silent miss.
+    machine = platform.machine().lower()
+    arch = {"x86_64": "x86-64", "amd64": "x86-64", "aarch64": "aarch64", "arm64": "aarch64"}.get(machine)
+    if arch is None:
+        ui.fail(f"no prebuilt linux-enable-ir-emitter for this CPU ({machine}); build it from source"); return
     ui.info("Fetching the latest linux-enable-ir-emitter release…")
     with urllib.request.urlopen(f"https://api.github.com/repos/{EMITTER_REPO}/releases/latest", timeout=30) as r:
         rel = json.load(r)
-    asset = next((a for a in rel["assets"] if a["name"].endswith(".systemd.x86-64.tar.gz")), None)
+    suffix = f".systemd.{arch}.tar.gz"
+    asset = next((a for a in rel["assets"] if a["name"].endswith(suffix)), None)
     if not asset:
-        ui.fail("no systemd x86-64 asset in the latest release"); return
+        ui.fail(f"no systemd {arch} asset in the latest release"); return
     ui.info(f"{rel['tag_name']}: {asset['name']}")
     with tempfile.NamedTemporaryFile(suffix=".tar.gz", delete=False) as tmp:
         urllib.request.urlretrieve(asset["browser_download_url"], tmp.name)
@@ -271,7 +279,12 @@ def cmd_emitter(args) -> int:
         except CaptureError as ex:
             ui.fail(str(ex)); return 1
         if best is None:
-            ui.warn(f"no control changed the face brightness by ≥ {emitmod.SHADOW_MIN_DELTA:.0f} ({len(results)} tried)"); return 1
+            # not an error: no SWITCHABLE LED control was found. On many modules the IR emitter is
+            # always-on (night IR unlock still works) — there is just nothing to toggle for the
+            # shadow-test voter. Exit 2 so callers (the app wizard) can show this as "not available"
+            # rather than a red failure.
+            ui.warn(f"no switchable LED control found ({len(results)} tried) — the IR emitter may already be "
+                    f"always-on (night IR still works); the shadow-test liveness voter stays off"); return 2
         ui.ok(f"emitter control: unit {best.unit} selector {best.selector}, on {list(best.on)}, off {list(best.off)}")
         if probe.is_root() or "WARD_ETC" in os.environ:
             cfg["emitter"] = {"unit": best.unit, "selector": best.selector, "on": ",".join(str(b) for b in best.on), "off": ",".join(str(b) for b in best.off)}

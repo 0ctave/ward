@@ -305,6 +305,25 @@ def shadow_pair(emitter: Emitter, read_gray, settle_frames: int = 2):
         emitter.on()
 
 
+def modulation_sequence(emitter: Emitter, read_gray, pattern: list[bool], settle_frames: int = 1):
+    """Drive the IR LEDs through `pattern` (True = ON), grabbing one settled frame per step for
+    liveness/active_ir.py. Leaves the LEDs on. Returns a list of grays (same length as `pattern`),
+    or None if the emitter is unavailable."""
+    if not emitter.available or not pattern:
+        return None
+    frames = []
+    try:
+        for want_on in pattern:
+            (emitter.on if want_on else emitter.off)()
+            g = None
+            for _ in range(settle_frames + 1):      # discard the in-flight frame, keep the settled one
+                g = read_gray()
+            frames.append(g)
+        return frames
+    finally:
+        emitter.on()
+
+
 def level_values(off: bytes, on: bytes, steps: int = 6) -> list[int]:
     """The 1-byte control values to sweep from OFF to ON inclusive (scalar controls only). A
     vendor XU that is not a single brightness byte returns [] — it cannot be dimmed by

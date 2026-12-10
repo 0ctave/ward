@@ -18,8 +18,8 @@ declare -A INST=(
   [fedora]="dnf -y -q install python3 rpm-build"
   [arch]="pacman -Syu --noconfirm --needed python python-numpy"
   [tumbleweed]="zypper -n -q install python3 python3-numpy"
-  [ubuntu2204]="apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends python3 python3-numpy"
-  [debian12]="apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends python3 python3-numpy")
+  [ubuntu2204]="apt-get update -qq -o Acquire::Retries=3 && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq -o Acquire::Retries=3 --no-install-recommends python3 python3-numpy"
+  [debian12]="apt-get update -qq -o Acquire::Retries=3 && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq -o Acquire::Retries=3 --no-install-recommends python3 python3-numpy")
 GCC='gcc -Os -s -fPIC -shared -ffunction-sections -fdata-sections -Wl,--gc-sections -Wl,--as-needed -o /tmp/pam_ward.so data/pam_ward.c'
 # rootless podman needs slirp4netns or pasta for its own network namespace; without either, share
 # the host's (NET=host). Override with NET=slirp4netns|pasta.
@@ -49,7 +49,10 @@ for d in "${@:-fedora arch tumbleweed ubuntu2204 debian12}"; do
     echo \"RESULT unittest=\$r1 doctor=\$r2 help=\$r3 gcc=\$r4 rpm=\$r5\"
     [ \$r1 = 0 ] && [ \$r3 = 0 ] && [ \$r4 = 0 ] && [ \$r5 = 0 ]"
   echo "== $d (${IMG[$d]}): $extra"
-  if podman run --rm --network="$NET" -v "$repo:/src:ro,Z" "${IMG[$d]}" bash -c "$script" >"$out/$d.log" 2>&1; then
+  :>"$out/$d.log"
+  # Pull with retry first so a transient registry blip is distinguished from a real test failure.
+  for i in 1 2 3; do podman pull -q "${IMG[$d]}" >>"$out/$d.log" 2>&1 && break || sleep 15; done
+  if podman run --rm --network="$NET" -v "$repo:/src:ro,Z" "${IMG[$d]}" bash -c "$script" >>"$out/$d.log" 2>&1; then
     echo "   PASS  $(grep RESULT "$out/$d.log")"
   else
     echo "   FAIL  $(grep RESULT "$out/$d.log" || tail -3 "$out/$d.log")"; fails=$((fails+1))

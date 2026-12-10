@@ -64,6 +64,44 @@ class Scaling(unittest.TestCase):
         self.assertEqual(m.distance_scale, 1.0)
         self.assertEqual(Models("yunet", 320, recogniser="bogus").recogniser_kind, "dlib")
 
+    def test_sface_is_a_selectable_kind_and_maps_to_dlib_units(self):
+        self.assertEqual(Models("yunet", 320, recogniser="sface").recogniser_kind, "sface")
+        self.assertAlmostEqual(recognise.scale_factor(recognise.SFACE_RADIUS) * recognise.SFACE_RADIUS, 0.6)
+
+
+class SFaceBackend(unittest.TestCase):
+    def test_missing_model_is_a_clear_error(self):
+        self.assertFalse(recognise.sface_available())
+        with self.assertRaises(FileNotFoundError):
+            recognise.SFace(Path(os.environ["WARD_ETC"]) / "does-not-exist.onnx")
+
+    def test_checksum_is_enforced(self):
+        with self.assertRaises(RuntimeError):
+            recognise.install_sface(fetch=lambda url: b"not a model", say=lambda *_: None)
+        self.assertFalse(recognise.sface_available())
+
+    def test_store_refuses_a_sface_mismatch(self):
+        st = store.Store(user="sfident", path=store.config.MODELS_DIR / "sfident.json", recogniser="sface")
+        st.add("C/level", "ir", np.ones(128) / np.sqrt(128), 0.9, None)
+        st.save()
+        with self.assertRaises(store.StoreError):
+            store.load("sfident")                              # default = dlib space
+        back = store.load("sfident", "sface", recognise.scale_factor(recognise.SFACE_RADIUS))
+        self.assertEqual(back.recogniser, "sface"); self.assertEqual(back.dim, 128)
+
+    def test_real_model_when_present(self):
+        """If the pinned SFace ONNX is already on disk (scratchpad), run it end to end."""
+        root = Path("/tmp/claude-1000")
+        cand = [p for p in root.glob("**/sface*.onnx")
+                if recognise.sha256_of(p) == recognise.SFACE_SHA256] if root.exists() else []
+        if not cand:
+            self.skipTest("model not on disk")
+        sf = recognise.SFace(cand[0])
+        a = sf.embed_aligned(np.full((112, 112, 3), 120, np.uint8))
+        b = sf.embed_aligned(np.full((112, 112, 3), 121, np.uint8))
+        self.assertEqual(a.shape, (128,)); self.assertAlmostEqual(float(np.linalg.norm(a)), 1.0, places=5)
+        self.assertLess(float(np.linalg.norm(a - b)), 0.3)     # near-identical inputs → near-identical embeddings
+
 
 class StoreIdentity(unittest.TestCase):
     def test_store_refuses_another_recogniser(self):
