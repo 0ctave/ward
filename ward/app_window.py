@@ -311,6 +311,24 @@ class App(Adw.Application):
         self.runner.run(argv, privileged, stdin_text,
                         on_done=(lambda rc: self.refresh(people=people)) if then_refresh else None)
 
+    def run_fix(self, fix):
+        """Overview 'To fix' buttons. A few health fixes are not a plain argv to shell: they need a
+        config follow-up, a password dialog, or the in-app wizard. Routing them here keeps the one-click
+        fix from half-fixing (download a model but never select it), dead-ending (ask for a password it
+        can't read on stdin), or spawning the interactive terminal setup inside a console pane."""
+        if fix[:2] == ["recogniser", "install"]:
+            # the model download alone leaves config on the missing recogniser (unlock still broken while
+            # the page reports "ready"): install, THEN switch the config to arcface so the embedder is live.
+            self.runner.run(["recogniser", "install", "-y"], True, None,
+                            on_done=lambda rc: (self.run_cmd(["recogniser", "use", "arcface"], people=True)
+                                                if rc == 0 else self.refresh()))
+            return
+        if fix[:2] == ["keyring", "enable"]:
+            return self.keyring_enable()        # opens the login-password dialog and feeds it on stdin
+        if fix and fix[0] == "setup":
+            return self.start_setup_wizard()     # the guided in-app wizard, not interactive `ward setup`
+        self.run_cmd(fix, people=True)
+
     # ---- camera sessions (registration, calibration) inside this window
     def _camera_page(self):
         if getattr(self, "cam", None) is None:
@@ -655,7 +673,7 @@ class App(Adw.Application):
         g = self._group(p, "To fix" if todo else "Checks", "" if todo else "Nothing needs attention.")
         for s, it in todo:
             self._row(g, it.text, s.title, level_icon(it.level), (it.fix_label or "Fix") if it.fix else None,
-                      (lambda fix=it.fix: self.run_cmd(fix)) if it.fix else None, style="suggested-action")
+                      (lambda fix=it.fix: self.run_fix(fix)) if it.fix else None, style="suggested-action")
         ex = Adw.ExpanderRow(title="All checks", subtitle=f"{sum(len(s.items) for s in rep['sections'])} items")
         for s in rep["sections"]:
             for it in s.items:
