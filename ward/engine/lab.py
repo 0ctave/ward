@@ -116,7 +116,7 @@ class LiveEvaluator:
         self.recording = False
         self._csv = None
         self._writer = None
-        self.records: list[Sample] = []
+        self.records: deque = deque(maxlen=10000)   # in-memory samples for the summary, with or without CSV recording
         self.recorder = None                       # replay.Recorder when --record-frames is on
         self.fps = 0.0
         self._fps_t, self._fps_n = time.monotonic(), 0
@@ -167,6 +167,8 @@ class LiveEvaluator:
         self.recording = False
 
     def _record(self, s: Sample) -> None:
+        """Keep the sample in memory for the summary (always), and append it to the CSV when a named
+        subject is being recorded. The in-memory ring means Ctrl+C always has a summary to show."""
         self.records.append(s)
         if self._csv:
             row = s.row()
@@ -245,8 +247,8 @@ class LiveEvaluator:
         sample = Sample(time.time(), self.subject, self.primary, faces, raw, label, wd, wthr, votes, light,
                         yaw, pitch, roll=roll, face_w=face_w, kind=self.kind, rgb_sees_well=rgb_sees_well, timings=timings)
         sample.decisions, sample.reason = self.decide(sample)
-        if self.recording and any(faces.values()):
-            self._record(sample)
+        if any(faces.values()):
+            self._record(sample)          # always kept in memory; CSV only when recording a named subject
         self.last = sample
         self.last_frames = fs
         self.last_obs = obs
