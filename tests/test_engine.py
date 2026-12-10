@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import sys
 import tempfile
+import types
 import unittest
 import unittest.mock
 from pathlib import Path
@@ -180,6 +181,47 @@ class ShadowTests(unittest.TestCase):
         on = np.full((360, 640), 60, np.uint8); on[b.y:b.y + b.h, b.x:b.x + b.w] = 255      # clipped: +15 uniform delta → would FAIL as uniform
         v = shadow.vote(off, on, b)
         self.assertEqual(v.result, Result.ABSTAIN, v.reason); self.assertIn("saturated", v.reason)
+
+
+class ShadowSkipTests(unittest.TestCase):
+    """_shadow_vote skips the ~4-frame LED toggle when the recognition frame is already saturated:
+    shadow would ABSTAIN either way, so the toggle latency is pure lag (the over-exposed-IR common
+    case on the reference module). A non-saturated frame must still run the toggle."""
+
+    def _fake(self):
+        return types.SimpleNamespace(
+            _shadow_done=None,
+            _emitter=types.SimpleNamespace(available=True, error=""),
+            _cap=object(),
+            cfg={"liveness": {"shadow_toggle_ms": 67}},
+            say=lambda *a, **k: None,
+        )
+
+    def _run(self, gray):
+        from ward.engine.auth import Engine
+        from ward.engine import emitter as emitmod
+        box = Box(20, 20, 60, 60)
+        li = types.SimpleNamespace(box=box, frame=types.SimpleNamespace(gray=gray, t=0.0))
+        calls = []
+        orig = emitmod.shadow_pair
+        emitmod.shadow_pair = lambda *a, **k: (calls.append(1), (None, None))[1]
+        try:
+            v = Engine._shadow_vote(self._fake(), li)
+        finally:
+            emitmod.shadow_pair = orig
+        return v, calls
+
+    def test_saturated_frame_skips_the_toggle(self):
+        gray = np.full((100, 100), 60, np.uint8); gray[20:80, 20:80] = 255   # blown face region
+        v, calls = self._run(gray)
+        self.assertEqual(v.result, Result.ABSTAIN, v.reason)
+        self.assertIn("saturated", v.reason)
+        self.assertEqual(calls, [], "the LED toggle must be skipped on a saturated face")
+
+    def test_unsaturated_frame_still_toggles(self):
+        gray = np.full((100, 100), 120, np.uint8)                            # headroom: toggle should run
+        _v, calls = self._run(gray)
+        self.assertEqual(calls, [1], "a non-saturated face must still run the toggle")
 
 
 class AcceptVotesTests(unittest.TestCase):

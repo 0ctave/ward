@@ -1,0 +1,1 @@
+- The emitter-modulation shadow liveness test now skips its LED toggle (and the ~4 settle frames it costs) when the IR face is already saturated. A blown face makes it abstain regardless, so paying the toggle latency was pure lag — this trims it from every unlock on modules whose emitter over-exposes the face, with no change to the decision.
