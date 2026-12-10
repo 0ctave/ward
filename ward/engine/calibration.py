@@ -385,6 +385,28 @@ POSE_TOLERANCE_DEG = 12.0           # arrival band per axis: widened 10→12 so 
 POSE_TOLERANCE_COARSE_DEG = 14.0    # the YuNet 5-point pose (no dlib) is noisier than dlib's 68-point, so at 10° a still head keeps ticking out of band and a hold drags; 14° fits that jitter and still sits below the 18° inter-pose gap
 DIRECTIONAL_CUES = ("centre", "up", "down", "left", "right", "upleft", "upright", "downleft", "downright")
 
+# Up-ratio saturation. The chin-free pitch proxy is the nose tip's position between the eye and
+# mouth lines (ratio ~0.53 at the generic neutral; LOWER = looking up). On a low laptop camera the
+# resting face already sits far up that range, and past a point looking up further makes the nose
+# ratio *reverse* (foreshortening) instead of dropping — so the displayed "up" pitch stops rising
+# and then inverts negative, and no up-ward pose can be held. Measured on two real enrol recordings:
+# the session where "up" worked rested at a pitch ratio of ~0.43 (min 0.38); the session where "up"
+# was unreachable rested at ~0.28 (p75 0.31). 0.34 sits cleanly in that gap. When the resting ratio
+# is below it, the up-ward poses are dropped for that enrol — the down/horizontal poses (which read
+# fine on a low camera) carry the coverage rather than leaving the user fighting an impossible pose.
+UP_SATURATION_RATIO = 0.34
+
+
+def up_saturated(neutral_pitch_ratio) -> bool:
+    """True when the user's resting nose-ratio leaves no headroom to look up (see UP_SATURATION_RATIO)."""
+    return neutral_pitch_ratio is not None and neutral_pitch_ratio < UP_SATURATION_RATIO
+
+
+def without_up_poses(poses):
+    """Drop the up-ward directional poses (positive display-space pitch) — unreachable when the
+    camera/posture saturates the up ratio. Keeps centre, down, horizontal and the lean tail."""
+    return [p for p in poses if not (p[1] in DIRECTIONAL_CUES and p[3][1] > 0)]
+
 
 NEED_SAMPLES = 9                     # usable embeddings a GUIDED (8-pose) pass collects: 4 model + 3 held out → pools 24/spectrum
 RING_NEED_SAMPLES = 8                # ring (12 poses) feeds the SAME pooled gate from more poses, so each holds less: 4 model + 2 held out → pools 24/spectrum

@@ -47,6 +47,7 @@ class World:
 
     def __init__(self, reach_s: float = 0.6, face_w: int = 120, light: str = "ok", base_seed: int = 1):
         self.reach_s, self.face_w, self.light = reach_s, face_w, light
+        self.pitch_ratio = 0.45                         # resting nose pitch-ratio → well above the up-saturation floor
         rng = np.random.default_rng(base_seed)
         self.base = rng.normal(size=128); self.base /= np.linalg.norm(self.base)
         self.rng = np.random.default_rng(base_seed + 1)
@@ -219,6 +220,7 @@ def run_setup(world: World, max_s: float = 240.0, condition: str = "", poses=Non
         es.enter_context(mock.patch.object(disp, "open_display", lambda *a, **k: screen))
         es.enter_context(mock.patch.object(gui, "_Sampler", sampler_cls or (lambda models: FakeSampler(world))))
         es.enter_context(mock.patch.object(posemod, "estimate", estimate))
+        es.enter_context(mock.patch.object(posemod, "ratios", lambda lm, roll: {"pitch": world.pitch_ratio}))
         es.enter_context(mock.patch("ward.engine.emitter.instructions_for", lambda *a, **k: []))
         es.enter_context(mock.patch.object(gui, "_ir_device", lambda cap: ""))
         res = gui.guided_setup(st, cap, models, cams, {"fusion_frames": 4}, condition=condition,

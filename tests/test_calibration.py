@@ -146,6 +146,34 @@ class Passes(unittest.TestCase):
         self.assertEqual(st["hits"], 0); self.assertIsNone(st["ok"]); self.assertEqual(col.measures, [])
 
 
+class UpSaturation(unittest.TestCase):
+    """A low camera where the resting nose-ratio leaves no room to look up drops the up-ward poses."""
+
+    def test_threshold_separates_the_two_measured_sessions(self):
+        # measured: the session where 'up' worked rested at ~0.43; the one where it was unreachable ~0.28
+        self.assertFalse(cal.up_saturated(0.43))
+        self.assertTrue(cal.up_saturated(0.28))
+        self.assertFalse(cal.up_saturated(cal.UP_SATURATION_RATIO + 0.01))
+        self.assertTrue(cal.up_saturated(cal.UP_SATURATION_RATIO - 0.01))
+        self.assertFalse(cal.up_saturated(None))        # no measurement → never drop
+
+    def test_without_up_poses_drops_only_the_up_ward_directional_poses(self):
+        kept = cal.without_up_poses(cal.SETUP_POSES)
+        cues = [p[1] for p in kept]
+        self.assertNotIn("up", cues)
+        for c in ("centre", "down", "left", "right", "closer", "away"):
+            self.assertIn(c, cues)                      # down/horizontal/lean untouched
+        self.assertTrue(all(p[3][1] <= 0 or p[1] not in cal.DIRECTIONAL_CUES for p in kept))
+
+    def test_ring_drops_up_up_diagonals_and_keeps_down_diagonals(self):
+        kept = cal.without_up_poses(cal.RING_POSES)
+        cues = [p[1] for p in kept]
+        for c in ("up", "upleft", "upright"):
+            self.assertNotIn(c, cues)
+        for c in ("down", "downleft", "downright", "centre"):
+            self.assertIn(c, cues)
+
+
 class Apply(unittest.TestCase):
     def test_apply_writes_config_store_and_evidence(self):
         st = _store()
