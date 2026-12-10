@@ -31,7 +31,10 @@ CELL_DONE = 2                 # samples of the primary spectrum that mark a cell
 SAMPLE_EVERY_MS = 120         # embeddings are computed at most this often
 MAX_TRACKS = 900              # landmark frames kept for the post-calibration (≈30 s)
 EMITTER_WINDOW = 8            # some firmwares light the IR LED on alternate frames (brightness ~3/~95); judge by the brightest of this many
-COL_TXT = (235, 235, 235)
+COL_TXT = (235, 235, 235)       # BGR, OpenCV/canvas fallback render only (the GTK path draws its own)
+COL_CUR = (230, 170, 60)        # current / active accent (blue)
+COL_OK = (90, 200, 120)         # satisfied / sampled (green)
+COL_REQ = (60, 180, 235)        # still required / inconclusive (amber)
 
 
 GuiUnavailable = disp.DisplayUnavailable
