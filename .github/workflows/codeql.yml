@@ -29,6 +29,7 @@ jobs:
           languages: ${{ matrix.language }}
           build-mode: ${{ matrix.build-mode }}
           queries: security-extended
+          config-file: ./.github/codeql/codeql-config.yml
       - name: Build the PAM module (c-cpp manual build)
         if: matrix.language == 'c-cpp'
         run: |
