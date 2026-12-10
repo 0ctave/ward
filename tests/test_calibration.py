@@ -146,6 +146,32 @@ class Passes(unittest.TestCase):
         self.assertEqual(st["hits"], 0); self.assertIsNone(st["ok"]); self.assertEqual(col.measures, [])
 
 
+class PitchedYawBand(unittest.TestCase):
+    """A pitched (up/down/diagonal) pose gets a wider YAW band — the ratio yaw couples with pitch."""
+
+    def test_level_poses_keep_the_tight_yaw_band(self):
+        # centre / left / right (pitch 0): yaw band stays at the base, pitch too
+        self.assertEqual(cal.pose_tolerance((0.0, 0.0)), (cal.POSE_TOLERANCE_DEG, cal.POSE_TOLERANCE_DEG))
+        self.assertEqual(cal.pose_tolerance((-28.0, 0.0)), (cal.POSE_TOLERANCE_DEG, cal.POSE_TOLERANCE_DEG))
+
+    def test_pitched_poses_widen_yaw_only(self):
+        ty, tp = cal.pose_tolerance((-19.8, -17.0))        # down-left diagonal
+        self.assertEqual(ty, cal.POSE_TOLERANCE_PITCHED_YAW_DEG)
+        self.assertEqual(tp, cal.POSE_TOLERANCE_DEG)       # pitch band unchanged
+        self.assertGreater(cal.POSE_TOLERANCE_PITCHED_YAW_DEG, cal.POSE_TOLERANCE_DEG)
+
+    def test_the_widened_yaw_rescues_a_drifted_diagonal_but_still_rejects_frontal(self):
+        target = (-19.8, -17.0)                            # down-left: display yaw must be negative
+        self.assertTrue(cal.pose_ok((-3.7, -16.0), target))   # measured reach that FAILED at the 12° band
+        self.assertFalse(cal.pose_ok((0.0, -16.0), target))   # a frontal (yaw 0) head is still rejected
+        self.assertFalse(cal.pose_ok((-3.7, 2.0), target))    # pitch still tight: not looking down → rejected
+
+    def test_coarse_base_still_widens_for_pitched(self):
+        ty, tp = cal.pose_tolerance((19.8, 10.0), cal.POSE_TOLERANCE_COARSE_DEG)
+        self.assertEqual(ty, cal.POSE_TOLERANCE_PITCHED_YAW_DEG)   # 18 > coarse 14
+        self.assertEqual(tp, cal.POSE_TOLERANCE_COARSE_DEG)
+
+
 class UpSaturation(unittest.TestCase):
     """A low camera where the resting nose-ratio leaves no room to look up drops the up-ward poses."""
 

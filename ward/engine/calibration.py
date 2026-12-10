@@ -383,6 +383,7 @@ def refresh(st) -> dict:
 
 POSE_TOLERANCE_DEG = 12.0           # arrival band per axis: widened 10→12 so a pose fills without the user having to hit the exact angle (it felt fussy — you couldn't tell if you were short of or past the target); still >> estimator ±4° noise and < the 18° nearest inter-pose gap
 POSE_TOLERANCE_COARSE_DEG = 14.0    # the YuNet 5-point pose (no dlib) is noisier than dlib's 68-point, so at 10° a still head keeps ticking out of band and a hold drags; 14° fits that jitter and still sits below the 18° inter-pose gap
+POSE_TOLERANCE_PITCHED_YAW_DEG = 18.0   # YAW band for a PITCHED pose (|target pitch| ≥ 8°): the ratio yaw couples with pitch and over-reads to one side, so up/down/diagonal poses need a looser yaw band to stay reachable (see pose_tolerance)
 DIRECTIONAL_CUES = ("centre", "up", "down", "left", "right", "upleft", "upright", "downleft", "downright")
 
 # Up-ratio saturation. The chin-free pitch proxy is the nose tip's position between the eye and
@@ -412,27 +413,33 @@ NEED_SAMPLES = 9                     # usable embeddings a GUIDED (8-pose) pass 
 RING_NEED_SAMPLES = 8                # ring (12 poses) feeds the SAME pooled gate from more poses, so each holds less: 4 model + 2 held out → pools 24/spectrum
 
 
-def pose_tolerance(target) -> tuple[float, float]:
-    """Flat per-axis arrival band around a display-space target. With the deeper SETUP_POSES
+def pose_tolerance(target, tol: float | None = None) -> tuple[float, float]:
+    """Per-axis arrival band (yaw, pitch) around a display-space target. With the deeper SETUP_POSES
     targets a resting head can no longer satisfy an angular pose (frontal vs ±28 yaw = 28° >> 10;
     level pitch ≈ -4 vs +18 = 22° >> 10), so the old 0.6*|target| guard — which let a 15° look-up
     be satisfied by a level head, and let the user stop at ~40 % of the turn — is no longer needed.
-    10° sits above the pose estimator's own ~±4° noise and below the 18° nearest inter-pose gap, lets
-    samples start banking while the head is still settling (less fussy), and stays above the neutral
-    head's pitch (≈ -4°) so the centre pose still accepts a level head."""
-    return (POSE_TOLERANCE_DEG, POSE_TOLERANCE_DEG)
+    `tol` sets the base band (the dlib-less 5-point path passes the wider coarse band). The base sits
+    above the estimator's own ~±4° noise and below the nearest inter-pose gap.
+
+    A PITCHED pose (|target pitch| ≥ 8°) gets a WIDER YAW band: the chin-free ratio yaw couples with
+    pitch and over-reads toward one side (measured on a real enrol — a straight-up look read +22° yaw;
+    a down-left turn barely reached its target), so an up/down/diagonal pose otherwise can't be held.
+    18° stays above that ~10-20° coupling yet below the frontal gap — the diagonal yaw targets are
+    ±19.8, so a frontal face (yaw 0) is still rejected. Pitch keeps the base band: it is the reliable
+    axis on a low camera."""
+    base = POSE_TOLERANCE_DEG if tol is None else tol
+    ty = max(base, POSE_TOLERANCE_PITCHED_YAW_DEG) if abs(target[1]) >= 8.0 else base
+    return (ty, base)
 
 
 def pose_ok(pose, target, tol: float | None = None) -> bool:
     """The one predicate for 'this display pose is at the target' (window progress and model
-    selection). `tol` overrides the arrival band — the window passes the wider coarse band on the
-    dlib-less 5-point path so the live check and usable_rows() below agree."""
+    selection). `tol` overrides the base arrival band — the window passes the wider coarse band on
+    the dlib-less 5-point path so the live check and usable_rows() below agree. Pitched poses get a
+    wider YAW band (see pose_tolerance)."""
     if pose is None:
         return False
-    if tol is None:
-        ty, tp = pose_tolerance(target)
-    else:
-        ty = tp = tol
+    ty, tp = pose_tolerance(target, tol)
     return abs(pose[0] - target[0]) <= ty and abs(pose[1] - target[1]) <= tp
 
 
