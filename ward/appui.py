@@ -208,6 +208,11 @@ class CoachView(Gtk.DrawingArea):
         super().__init__()
         self.set_size_request(width, height)
         self.set_draw_func(self._draw)
+        self.reduce_motion = False
+        try:                                          # honour the desktop "reduce animations" preference
+            self.reduce_motion = not Gtk.Settings.get_default().get_property("gtk-enable-animations")
+        except Exception:
+            pass
         self.accent = (0.21, 0.52, 0.89)
         self.dark = True
         self.yaw = self.pitch = 0.0                   # the DISPLAYED angle (eased toward the target)
@@ -251,6 +256,10 @@ class CoachView(Gtk.DrawingArea):
             self.lean_scale = None
         else:
             self.lean_scale = lean_scale if self.lean_scale is None else self.lean_scale + (lean_scale - self.lean_scale) * 0.3
+        if self.reduce_motion:             # no easing, no animation timer: snap and paint one static frame
+            self.yaw, self.pitch = self._tyaw, self._tpitch
+            self.queue_draw()
+            return
         self._idle = 0
         if self._anim is None:
             self._anim = GLib.timeout_add(1000 // 60, self._tick)   # plain 60fps timer (the frame clock added lag)
@@ -311,7 +320,7 @@ class CoachView(Gtk.DrawingArea):
         coachmod.draw(cr, W, H, yaw=self.yaw, pitch=self.pitch, cue=self.cue, progress=self.progress,
                       ok=self.ok, accent=self.accent, dark=self.dark, t=now, ring=self.ring,
                       lean_scale=self.lean_scale, done_all=done_all, pops=pops, check_age=check_age,
-                      blink=blink, bob=bob, glance=(gx, gy))
+                      blink=blink, bob=bob, glance=(gx, gy), reduce_motion=self.reduce_motion)
 
 
 class CoverageView(Gtk.DrawingArea):
