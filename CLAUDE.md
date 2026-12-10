@@ -61,6 +61,15 @@ sudo ward pam enable                         # wire into sudo/login (seteuid); o
 ward log -n 5                                # every attempt, raw+whitened distances, votes
 ```
 
+## Known-good state (2026-12-10, v0.13.0 — broad review + release pass)
+
+- **Security posture:** sudo + polkit now DEFAULT to `strict` (require a strong liveness voter to elevate — tighter against a 2-D photo); login/unlock stay `balanced`; per-service overrides unchanged (`tune` / Settings). `active_ir` is now in `STRONG_VOTERS` + `SPOOF_VOTERS` (was inert). The 2-D ceiling is real and documented: a print can pass `balanced` — that is why elevation defaults to strict. See `test_policy` for the locked-in defaults.
+- **Shared-USB IR+RGB cameras (issue #31 class):** the auth loop reads `read_set(pair_drop=False)` + dedups by frame.t, so RGB recognition + anti-spoof are no longer starved on a one-USB-bus module; `cross_spectrum` re-checks the IR/RGB timestamps and ABSTAINs on a stale pair (guard in `_liveness`). Fusion is per-spectrum, so decoupling the obs streams is safe.
+- **Liveness use-flow:** the recognition window extends to the full `hard_timeout_ms` once you are recognised and asked to move (the base `window_ms` was too short to see the hint AND act).
+- **Camera breadth:** primary-open fallback (IR busy → RGB carries, fail soft); gain-based exposure steering when a camera exposes gain but not exposure; `emitter_install` matches the CPU arch; install.sh offers the `video` group; emitter probe exit 2 = "no switchable control" (not a failure). **Experimental libcamera/IPU6 backend** (`engine/libcamera_capture.py`, lazy-import, fail-open, 15 mocked tests) wired via `_open_one` + `is_libcamera_device` — UNVERIFIED on real hardware (binding calls + pixel-format byte order flagged `# ASSUMPTION:`).
+- **UI:** removed the dead `Preview` cue/ring overlay (128 lines; the coach draws guidance); fallback-render palette (`COL_*`) defined; Overview one-click fixes route correctly (ArcFace install+select, keyring→dialog, setup→wizard); `ward setup` Register uses the ring style; dropdown/switch a11y labels.
+- **408 tests green.** DEFERRED (need a GUI to verify, do in a follow-up): reduce-motion gating + non-colour ring-segment cue in the coach; doctor surfacing the negotiated capture mode (#4); full 3-way emitter-probe result (#5). Release = roll-up PR to main (coach #38 already squashed there; PR #39 open) → tag `v0.13.0`.
+
 ## Known-good state (2026-10-22)
 
 - **Night unlock root cause (measured):** on this module, RGB open in a dark room starves the IR stream (flat std<1, LED off; closing RGB doesn't revive it — IR must reopen, ~1.4 s). `engine/ambient.py`: ALS (iio, ~36–99 lux lit, 0 dark) → IR only below 5 lux when both nodes are one USB device; `Capture._watch` drops RGB + reopens IR after 6 flat IR frames while RGB is dark. IR-only dark frames vs daylight models: nearest 0.31. LED-only (on−off) imaging gains ~0.02 → not worth it. The driver reports the LED control as 25 at open, but the LED may not be lit until a SET.
