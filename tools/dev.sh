@@ -23,8 +23,13 @@ if [ -z "${GI_TYPELIB_PATH:-}" ] && command -v ward >/dev/null 2>&1; then
   # shellcheck disable=SC1090
   source "$env_src"; rm -f "$env_src"
   wrapped="${wrapper%/*}/.ward-wrapped"
-  if [ -z "$py" ] && [ -r "$wrapped" ]; then
-    py=$(grep -oE '/nix/store/[^ ]*/bin/python3' "$wrapped" | head -1 || true)
+  if [ -r "$wrapped" ]; then
+    # the inner wrapper sets WARD_DLIB_DIR (dlib models) and names the bundled python
+    inner=$(mktemp)
+    grep -v '^exec ' "$wrapped" > "$inner" 2>/dev/null || true
+    # shellcheck disable=SC1090
+    source "$inner"; rm -f "$inner"
+    [ -z "$py" ] && py=$(grep -oE '/nix/store/[^ ]*/bin/python3' "$wrapped" | head -1 || true)
   fi
 fi
 py=${py:-python3}
