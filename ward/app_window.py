@@ -297,6 +297,13 @@ class App(Adw.Application):
             r.add_prefix(Gtk.Image.new_from_icon_name(icon))
         if suffix is not None:
             r.add_suffix(suffix)
+            # a bare DropDown/Switch suffix carries no accessible name of its own; label it from the row
+            # title so a screen reader announces "Policy" rather than an anonymous control.
+            try:
+                if title and hasattr(suffix, "update_property"):
+                    suffix.update_property([Gtk.AccessibleProperty.LABEL], [title])
+            except Exception:
+                pass
         if button and on_click:
             b = self._button(button, on_click, style, about=title)
             r.add_suffix(b); r.set_activatable_widget(b)
@@ -553,6 +560,8 @@ class App(Adw.Application):
             def after(rc, then=step.get("then_argv")):
                 if rc == 0 and then:
                     self.runner.run(then, on_done=lambda rc2: self._wiz_set(key, "ok" if rc2 == 0 else "failed"))
+                elif rc == 2:
+                    self._wiz_set(key, "skipped")   # e.g. emitter: no switchable LED control — IR still works, shadow test just off
                 else:
                     self._wiz_set(key, "ok" if rc == 0 else "failed")
             self.runner.run(step["argv"], on_done=after)
@@ -852,7 +861,10 @@ class App(Adw.Application):
         else:
             self._row(g, "Keep face unlock ready", "not installed — run install.sh again", "power-profile-performance-symbolic")
         g = self._group(p, "Keyring", "After a face login, unlock GNOME Keyring / KWallet with your password sealed by the encrypted disk or TPM.")
-        ks = next((it for s in rep["sections"] if s.key == "access" for it in s.items if "keyring" in it.text), None)
+        # the STATE item (enrolled / not / needs-root), not the "PAM lines were commented out" repair
+        # warning — which also contains "keyring" and otherwise latches this row onto the wrong item.
+        ks = next((it for s in rep["sections"] if s.key == "access" for it in s.items
+                   if "keyring" in it.text and "commented out" not in it.text), None)
         known = ks is not None and "needs root" not in ks.text
         enabled = bool(ks) and ks.level == "ok"
 

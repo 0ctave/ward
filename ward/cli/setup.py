@@ -113,7 +113,7 @@ def cmd_setup(args) -> int:
 
     ui.section(f"4/{steps} Register")
     if ui.confirm("Register your face now? (one guided window: it registers and tunes the gate in a single sweep)", default=True):
-        for k, v in (("fresh", False), ("all", False), ("selfcheck", True), ("guided", False), ("profile", False), ("classic", False), ("identity", ""), ("add", "")):
+        for k, v in (("fresh", False), ("all", False), ("selfcheck", True), ("guided", False), ("profile", False), ("classic", False), ("identity", ""), ("add", ""), ("style", "ring")):
             setattr(args, k, getattr(args, k, v))
         cmd_enroll(args)
         ui.tip("later: `sudo ward enroll --add glasses` (a short sweep) · another person: `sudo ward enroll --identity NAME`")
@@ -279,7 +279,12 @@ def cmd_emitter(args) -> int:
         except CaptureError as ex:
             ui.fail(str(ex)); return 1
         if best is None:
-            ui.warn(f"no control changed the face brightness by ≥ {emitmod.SHADOW_MIN_DELTA:.0f} ({len(results)} tried)"); return 1
+            # not an error: no SWITCHABLE LED control was found. On many modules the IR emitter is
+            # always-on (night IR unlock still works) — there is just nothing to toggle for the
+            # shadow-test voter. Exit 2 so callers (the app wizard) can show this as "not available"
+            # rather than a red failure.
+            ui.warn(f"no switchable LED control found ({len(results)} tried) — the IR emitter may already be "
+                    f"always-on (night IR still works); the shadow-test liveness voter stays off"); return 2
         ui.ok(f"emitter control: unit {best.unit} selector {best.selector}, on {list(best.on)}, off {list(best.off)}")
         if probe.is_root() or "WARD_ETC" in os.environ:
             cfg["emitter"] = {"unit": best.unit, "selector": best.selector, "on": ",".join(str(b) for b in best.on), "off": ",".join(str(b) for b in best.off)}
