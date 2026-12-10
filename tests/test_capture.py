@@ -1,13 +1,17 @@
-"""read_set sync vs sync=False (issue #31).
+"""read_set sync / pair_drop (issue #31).
 
-When the IR and RGB cameras share one USB bus the RGB stream runs far slower than IR. Under the
-default sync=True pairing almost every RGB frame is older than the fresh IR frame by more than
-SYNC_TOLERANCE_MS and gets dropped, so RGB effectively starves. sync=False (opt-in, non-auth
-callers only) returns the newest frame of each camera independently with no such dropping. The
-auth path keeps calling the synced form, so its behaviour must be byte-for-byte unchanged.
+When the IR and RGB cameras share one USB bus the RGB stream runs far slower than IR. Under a
+sync=True + pair_drop=True pairing almost every RGB frame is older than the fresh IR frame by more
+than SYNC_TOLERANCE_MS and gets dropped, so RGB starves. Two ways to keep RGB:
+  - sync=False (opt-in, non-auth callers — emitter probe, enrol sampling): newest of each camera
+    independently, no pairing, no dropping.
+  - sync=True + pair_drop=False (the AUTH path): IR still paces the loop at full rate, but the
+    companion RGB frame is no longer discarded for lagging — RGB reaches recognition and the
+    anti-spoof voter. cross_spectrum re-checks the timestamps itself and ABSTAINs on a stale pair.
 """
 import os
 import sys
+import types
 import unittest
 
 import cv2
@@ -15,7 +19,10 @@ import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
+from ward.engine import auth as authmod
 from ward.engine import capture
+from ward.engine.detect import Box
+from ward.engine.liveness import Result
 
 
 def _frame(spectrum: str, mean: int, t: float) -> capture.Frame:
@@ -74,6 +81,20 @@ class ReadSetSync(unittest.TestCase):
         rgb.push(80, 1.01)                            # 10 ms apart, within tolerance
         self.assertEqual(set(cap.read_set()), {"ir", "rgb"})
 
+    def test_auth_path_pair_drop_false_keeps_lagging_rgb(self):
+        # the auth loop reads sync=True (IR paces) but pair_drop=False: a shared-USB RGB frame 100 ms
+        # behind the fresh IR frame must survive, so RGB recognition + anti-spoof are not starved.
+        ir, rgb = StubReader("ir"), StubReader("rgb")
+        cap = _capture({"ir": ir, "rgb": rgb})
+        ir.push(90, 1.0)
+        rgb.push(80, 0.90)                            # 100 ms older — would be dropped under pair_drop=True
+        out = cap.read_set(pair_drop=False)
+        self.assertEqual(set(out), {"ir", "rgb"})     # both kept despite the lag
+        self.assertEqual(int(out["rgb"].gray.mean()), 80)
+        # the default (pair_drop=True) still drops it — non-auth callers are unaffected
+        cap._seen = {"ir": -1, "rgb": -1}
+        self.assertEqual(set(cap.read_set()), {"ir"})
+
     def test_sync_false_returns_newest_of_each_independently(self):
         ir, rgb = StubReader("ir"), StubReader("rgb")
         cap = _capture({"ir": ir, "rgb": rgb})
@@ -85,6 +106,37 @@ class ReadSetSync(unittest.TestCase):
         self.assertEqual(set(out), {"ir", "rgb"})
         self.assertEqual(int(out["ir"].gray.mean()), 94)   # newest IR
         self.assertEqual(int(out["rgb"].gray.mean()), 70)  # the one RGB frame, not discarded
+
+
+class CrossSpectrumSimultaneity(unittest.TestCase):
+    """Because the auth loop now reads unpaired (pair_drop=False), the IR and RGB 'latest' frames can
+    be far apart in time on a shared-USB module. cross_spectrum compares the two face boxes
+    geometrically, so it must ABSTAIN on a stale pair rather than invent a liveness signal."""
+
+    def _obs(self, spectrum, t, box):
+        g = np.full((360, 640), 120, np.uint8)
+        fr = capture.Frame(spectrum, t, g, cv2.cvtColor(g, cv2.COLOR_GRAY2RGB))
+        return authmod.Obs(fr, None, box, None, False)
+
+    def _cross_vote(self, ir_t, rgb_t):
+        eng = authmod.Engine.__new__(authmod.Engine)       # bare: _liveness needs no instance state here
+        box = Box(100, 100, 120, 120)                       # identical boxes → IoU 1.0 when it does vote
+        obs = {"ir": [self._obs("ir", ir_t, box)], "rgb": [self._obs("rgb", rgb_t, box)]}
+        live = {"cross_spectrum": True, "antispoof_cnn": False, "motion": False,
+                "shadow_test": "off", "active_ir": False}
+        st = types.SimpleNamespace(calib={"s": 1.0, "dx": 0.0, "dy": 0.0})
+        votes = eng._liveness(st, obs, {"ir", "rgb"}, live)
+        return next(v for v in votes if v.voter == "cross")
+
+    def test_stale_pair_abstains(self):
+        v = self._cross_vote(1.0, 0.80)                     # 200 ms apart — far past SYNC_TOLERANCE_MS
+        self.assertEqual(v.result, Result.ABSTAIN)
+        self.assertIn("simultaneous", v.reason)
+
+    def test_simultaneous_pair_still_votes(self):
+        v = self._cross_vote(1.0, 1.01)                     # 10 ms apart — within tolerance → real vote
+        self.assertEqual(v.result, Result.PASS)
+        self.assertNotIn("simultaneous", v.reason)
 
 
 if __name__ == "__main__":

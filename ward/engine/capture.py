@@ -178,20 +178,24 @@ class Capture:
     def spectra(self) -> list[str]:
         return list(self.caps)
 
-    def read_set(self, sync: bool = True) -> dict[str, Frame]:
+    def read_set(self, sync: bool = True, pair_drop: bool = True) -> dict[str, Frame]:
         """The newest frame of every camera.
 
-        sync=True (DEFAULT — the auth path and the liveness voters): wait for one fresh frame of
-        the first (IR) camera, pair the others to it, and drop any frame more than
-        SYNC_TOLERANCE_MS older so IR and RGB are simultaneous. cross_spectrum and shadow
-        liveness depend on this pairing — do not change it.
+        sync=True (DEFAULT): wait for one fresh frame of the first (IR) camera and pair the
+        others to it (the loop is paced by IR, which stays at full rate). With pair_drop=True
+        any companion frame more than SYNC_TOLERANCE_MS older is dropped so the returned pair is
+        simultaneous. Only ONE consumer needs that simultaneity — cross_spectrum (it compares the
+        IR and RGB face boxes geometrically). shadow self-reads its own IR pair (`read_one`),
+        motion uses a single spectrum, and antispoof_cnn needs only recent RGB — none need the
+        pair. So the auth loop passes pair_drop=False: it keeps IR at full rate AND stops throwing
+        the RGB frame away, which on a shared-USB IR+RGB module (RGB structurally ~0.4 fps against
+        ~30 fps IR) otherwise discards nearly every RGB frame — starving RGB recognition and the
+        anti-spoof/cross-spectrum voters of a perfectly good camera. cross_spectrum re-checks the
+        timestamps itself and ABSTAINs on a stale pair, so correctness is preserved.
 
         sync=False (opt-in, non-auth callers only — emitter probe, enrollment pose sampling):
         return the newest not-yet-returned frame of EACH camera independently, with no
-        IR-synced dropping. When IR and RGB share one USB bus the RGB stream runs much slower
-        than IR; under sync=True almost every RGB frame loses the tolerance test against a
-        fresher IR frame and is discarded. sync=False keeps whatever each camera has produced,
-        so a per-spectrum sampler sees RGB at its real rate."""
+        IR-synced dropping, so a per-spectrum sampler sees RGB at its real rate."""
         if self.lost:
             raise CaptureError(self.lost)      # no camera left: the caller ends the attempt (fail open)
         self._absorb_late()
@@ -210,7 +214,7 @@ class Capture:
             out[spectrum] = fr
         if "ir" in out and self._watch(out["ir"]):
             return {}
-        if sync and len(out) == 2:
+        if sync and pair_drop and len(out) == 2:
             ts = [f.t for f in out.values()]
             if (max(ts) - min(ts)) * 1000 > SYNC_TOLERANCE_MS:
                 # keep the newer one only; the pair is not simultaneous

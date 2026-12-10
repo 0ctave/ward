@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from . import brightness, calibration, config, emitter as emitmod, policy as polmod, replay as replaymod, store as storemod
-from .capture import Capture, CaptureError, Frame
+from .capture import SYNC_TOLERANCE_MS, Capture, CaptureError, Frame
 from .detect import Box, Models, fuse
 from .liveness import Result, Vote, active_ir, antispoof_cnn, cross_spectrum, motion, shadow
 from .quality import BLOWN_P95, MIN_FACE_PX, Quality, measure
@@ -301,7 +301,7 @@ class Engine:
             deadline = min(hard, time.monotonic() + timing["window_ms"] / 1000)   # window starts now
             while time.monotonic() < deadline:
                 try:
-                    fs = cap.read_set()
+                    fs = cap.read_set(pair_drop=False)   # keep RGB even when it lags IR (shared-USB bus)
                 except CaptureError as e:
                     self.say(str(e)); camera_lost = str(e); break      # fail open: the password follows
                 if set(getattr(cap, "spectra", devices)) != set(devices):
@@ -309,6 +309,13 @@ class Engine:
                     primary = "ir" if "ir" in devices else primary
                     for s in devices:
                         obs.setdefault(s, [])
+                if not fs:
+                    continue
+                # pair_drop=False returns the newest companion (RGB) frame every round even when it is
+                # older than the fresh IR frame; latest() repeats it until a new one arrives. Drop those
+                # repeats by timestamp so obs holds each spectrum at its REAL rate (and _observe never
+                # re-embeds the same frame). IR is always fresh, so a set always carries a new IR frame.
+                fs = {s: fr for s, fr in fs.items() if not (obs.get(s) and obs[s][-1].frame.t == fr.t)}
                 if not fs:
                     continue
                 n_sets += 1
@@ -398,6 +405,12 @@ class Engine:
                 # recognised but liveness is holding: tell the user what would help
                 still = any(v.result == Result.ABSTAIN and v.voter == motion.NAME and "still" in v.reason for v in votes)
                 self.emit("hold", still=still, votes=votes)
+                # the motion voter needs the user to actually move, and the base window_ms is tuned for
+                # the fast accept — too short to see the "move your head" hint AND act on it. Once we have
+                # recognised the user but motion is holding on a still head, extend the window to the full
+                # hard budget so there is time to move and prove liveness (the password still follows at hard).
+                if still and deadline < hard:
+                    deadline = hard
                 if time.monotonic() > hard:
                     break
         finally:
@@ -812,9 +825,17 @@ class Engine:
         li = ir[-1] if ir else None
         lr = rgb[-1] if rgb else None
         if live["cross_spectrum"] and "ir" in devices and "rgb" in devices and li and lr:
-            votes.append(cross_spectrum.vote(
-                li.box, lr.box, li.dark, lr.dark, st.calib,
-                (li.frame.gray.shape[1], li.frame.gray.shape[0]), (lr.frame.gray.shape[1], lr.frame.gray.shape[0])))
+            # cross_spectrum compares the IR and RGB face boxes geometrically, so the two frames must be
+            # near-simultaneous. The auth loop now reads unpaired (pair_drop=False) so RGB is not starved
+            # on a shared-USB bus, which means li/lr can be far apart in time there — guard it here: a
+            # stale pair ABSTAINs rather than inventing a liveness signal from a box the user has left.
+            if abs(li.frame.t - lr.frame.t) * 1000 <= SYNC_TOLERANCE_MS:
+                votes.append(cross_spectrum.vote(
+                    li.box, lr.box, li.dark, lr.dark, st.calib,
+                    (li.frame.gray.shape[1], li.frame.gray.shape[0]), (lr.frame.gray.shape[1], lr.frame.gray.shape[0])))
+            else:
+                from .liveness import ABSTAIN
+                votes.append(ABSTAIN(cross_spectrum.NAME, f"no simultaneous IR/RGB pair ({abs(li.frame.t - lr.frame.t) * 1000:.0f} ms apart)"))
         if live["antispoof_cnn"] and "rgb" in devices and antispoof_cnn.available():
             votes.append(antispoof_cnn.vote_frames([(o.frame.rgb, o.box, o.dark) for o in rgb[-antispoof_cnn.MAX_FRAMES:]]))
         if self._shadow_enabled(live) and "ir" in devices:
