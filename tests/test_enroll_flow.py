@@ -49,24 +49,23 @@ class RingStyle(unittest.TestCase):
         self.assertEqual(snaps[-1]["phase"], "done")
 
     def test_overlay_draws_without_error(self):
-        # the ring overlay renders (Cairo) for a mid-sweep snapshot, incl. a diagonal segment active.
-        # Needs GTK + pycairo, which CI's no-camera runner does not have — skip there, like WindowStates.
+        # the Preview box/viewfinder overlay renders (Cairo) without raising, incl. the "sampled"
+        # glow state. Needs GTK + pycairo, which CI's no-camera runner does not have — skip there,
+        # like WindowStates. (The old cue/ring overlay on Preview was removed in v0.13.0; the coach
+        # draws guidance now — that rendering is covered by test_coach.)
         try:
             import cairo
             from ward import appui
             prev = appui.Preview.__new__(appui.Preview)
         except Exception as e:                                  # no GTK / libadwaita / pycairo
             self.skipTest(f"GTK/cairo unavailable: {e!r}")
-        segs = [list(t[3]) for t in cal.RING_POSES if t[1] in cal.DIRECTIONAL_CUES and tuple(t[3]) != (0.0, 0.0)]
         prev.accent = (0.2, 0.5, 0.9)
         prev.box = (80, 60, 160, 160); prev.frame_size = (640, 360)
-        prev.cue, prev.cue_ok, prev.cue_progress = "up", False, 0.4
-        prev.cue_pose, prev.cue_target = (2.0, 6.0), [0.0, 18.0]
-        prev.cue_ring = {"segs": segs, "done": [True, True, False, False, False, False, False, False],
-                         "active": 2, "hub_done": True}       # a diagonal segment active
-        prev._arrow_dir = None
+        prev._sampled_t = 0.0
         surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, 640, 360)
-        prev._draw_cue(cairo.Context(surf), 640, 360)          # must not raise
+        for state in ("track", "sampled", "dark"):
+            prev.state = state
+            prev._draw_box(cairo.Context(surf), 640, 360)      # must not raise
 
 
 class UpSaturation(unittest.TestCase):
