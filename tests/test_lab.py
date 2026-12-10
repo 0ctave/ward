@@ -14,50 +14,66 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from ward.engine import lab  # noqa: E402
 
 
-def sample(raw, w=None, thr=4.0, votes=(("cross", "PASS", ""), ("motion", "ABSTAIN", "")), subject="me"):
+def sample(raw, w=None, thr=4.0, votes=(("cross", "PASS", ""), ("motion", "ABSTAIN", "")),
+           subject="me", kind="genuine"):
     return lab.Sample(0.0, subject, "ir", {"ir": raw is not None}, {"ir": raw}, {"ir": "C/level"},
-                      {"ir": w}, {"ir": thr if w is not None else None}, list(votes), {"ir": "ok"}, 0.0, 0.0)
+                      {"ir": w}, {"ir": thr if w is not None else None}, list(votes), {"ir": "ok"}, 0.0, 0.0,
+                      kind=kind)
 
 
 class PolicyTests(unittest.TestCase):
+    """The lab now decides via the real presets (policy.decide_from_signals), not a private copy."""
+
     def setUp(self):
         self.ev = lab.LiveEvaluator.__new__(lab.LiveEvaluator)
         self.ev.thresholds = {"certainty": 0.40, "rgb_certainty": 0.38, "hard_cap": 0.55, "required_votes": 2}
+        self.ev.cfg = {"recognition": {"whitened": True, "require_rgb_match": False,
+                                       "certainty": 0.40, "rgb_certainty": 0.38, "hard_cap": 0.55},
+                       "liveness": {"required_votes": 2, "require_liveness_when_available": False,
+                                    "accept_strong_when_saturated": False}}
+        self.ev.devices = {"ir": "/dev/videoX"}   # IR-only, like a night unlock
 
-    def test_policies_differ_where_they_should(self):
+    def test_presets_differ_where_they_should(self):
+        # a clean IR match: convenience + balanced accept (one PASS, no FAIL); strict needs RGB agreement
+        # (absent here) and a STRONG voter (cross is not strong), so it rejects — matching auth.
         d, _ = self.ev.decide(sample(0.30))
-        self.assertEqual(d, {"strict": True, "whitened": True, "whitened+liveness": True})
-        d, r = self.ev.decide(sample(0.48, w=3.0))                      # outside the gate, inside whitened
-        self.assertEqual((d["strict"], d["whitened"]), (False, True)); self.assertIn("whitened", r)
-        d, _ = self.ev.decide(sample(0.48, w=5.0))                      # whitened too far
-        self.assertFalse(d["whitened"])
-        d, _ = self.ev.decide(sample(0.58, w=1.0))                      # beyond the hard cap: never
-        self.assertFalse(d["whitened"])
+        self.assertEqual((d["convenience"], d["balanced"], d["strict"]), (True, True, False))
+        # over the gate but inside the whitened path: convenience/balanced accept, strict (no whitened) rejects
+        d, r = self.ev.decide(sample(0.48, w=3.0))
+        self.assertEqual((d["convenience"], d["balanced"], d["strict"]), (True, True, False))
+        self.assertIn("balanced", r)
+        d, _ = self.ev.decide(sample(0.48, w=5.0))                      # whitened too far → nobody
+        self.assertFalse(any(d.values()))
+        d, _ = self.ev.decide(sample(0.58, w=1.0))                      # beyond the hard cap → nobody
+        self.assertFalse(any(d.values()))
+        # a liveness FAIL rejects every preset
         d, r = self.ev.decide(sample(0.30, votes=(("cross", "FAIL", ""), ("motion", "PASS", ""))))
-        self.assertEqual((d["whitened"], d["whitened+liveness"]), (True, False)); self.assertIn("FAIL", r)
+        self.assertFalse(any(d.values())); self.assertIn("hold", r)
         d, _ = self.ev.decide(sample(None))
         self.assertFalse(any(d.values()))
 
     def test_sliders_change_decisions(self):
-        s = sample(0.45, w=5.0)
-        self.assertFalse(self.ev.decide(s)[0]["strict"])
-        self.ev.thresholds["certainty"] = 0.50
-        self.assertTrue(self.ev.decide(s)[0]["strict"])
+        s = sample(0.42, w=9.0)                                         # outside gate, whitened too far
+        self.assertFalse(self.ev.decide(s)[0]["convenience"])
+        self.ev.thresholds["certainty"] = 0.50                         # convenience gate rises to 0.45
+        self.assertTrue(self.ev.decide(s)[0]["convenience"])
 
-    def test_summary_per_subject(self):
+    def test_summary_per_subject_and_spectrum(self):
         self.ev.records = []
         for raw in (0.25, 0.30, 0.45):
             s = sample(raw, w=3.0); s.decisions, s.reason = self.ev.decide(s); self.ev.records.append(s)
         for raw in (0.62, 0.70):
-            s = sample(raw, w=9.0, subject="friend"); s.decisions, s.reason = self.ev.decide(s); self.ev.records.append(s)
+            s = sample(raw, w=9.0, subject="friend", kind="impostor")
+            s.decisions, s.reason = self.ev.decide(s); self.ev.records.append(s)
         rows = {r["subject"]: r for r in self.ev.summary()}
         self.assertEqual(rows["me"]["n"], 3)
-        self.assertAlmostEqual(rows["me"]["strict"], 2 / 3)
-        self.assertEqual(rows["me"]["whitened"], 1.0)
-        self.assertEqual(rows["friend"]["whitened"], 0.0)
-        self.assertGreater(rows["friend"]["raw_min"], 0.55)
+        self.assertEqual(rows["me"]["kind"], "genuine")
+        self.assertAlmostEqual(rows["me"]["convenience"], 1.0)         # all three IR matches accept
+        self.assertEqual(rows["friend"]["kind"], "impostor")
+        self.assertEqual(rows["friend"]["convenience"], 0.0)           # too far for every preset
+        self.assertGreater(rows["friend"]["ir_raw_min"], 0.55)         # per-spectrum stat, not lst[0].primary
         text = lab.format_summary(self.ev.summary())
-        self.assertIn("friend", text); self.assertIn("100%", text)
+        self.assertIn("friend", text); self.assertIn("impostor", text)
 
 
 if __name__ == "__main__":
