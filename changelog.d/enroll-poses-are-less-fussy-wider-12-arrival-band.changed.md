@@ -1,1 +1,0 @@
-- Enroll poses are less fussy: wider 12° arrival band, and the coach now says whether you are short of the target ("a little more"), past it ("ease back"), or on it ("hold still")

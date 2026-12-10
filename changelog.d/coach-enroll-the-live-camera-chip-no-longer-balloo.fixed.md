@@ -1,1 +1,0 @@
-- Coach enroll: the live-camera chip no longer balloons to full size and cover the coach — a Gtk.Picture reports its paintable's natural size, which Gtk.Overlay gave the non-FILL chip, so a real frame grew it to 640x360; oversized frames are now scaled to the chip size

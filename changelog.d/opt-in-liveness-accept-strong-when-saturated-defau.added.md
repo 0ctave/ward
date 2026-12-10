@@ -1,1 +1,0 @@
-- Opt-in liveness.accept_strong_when_saturated (default off): accept a match well inside the gate when IR saturation forced the shadow voter to abstain — recovers over-exposed genuine unlocks (security trade-off)

@@ -1,1 +1,0 @@
-- Enroll now re-centres on the user's neutral: the guided/ring scan measures your resting head pose during the intro and makes every target relative to it. Fixes the pose bias (a low laptop camera read a level head as looking up ~18°, which made the avatar mismatch your head and the down poses nearly unreachable)
