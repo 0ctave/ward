@@ -305,6 +305,9 @@ class Capture:
                 r.latest(r.seq, 0.1)
 
     def close(self) -> None:
+        if getattr(self, "_closed", False):    # idempotent: a pre-warmed Capture may be closed by the
+            return                             # engine (reuse path) AND by the daemon's finally (safety net)
+        self._closed = True
         late, self._late = self._late, None
         if late is not None:                   # still opening the secondary camera: whatever it opens is released
             late.cancel(caps=False)
@@ -323,6 +326,32 @@ class Capture:
 
     def __exit__(self, *exc):
         self.close()
+
+
+class ReadyCapture:
+    """A Capture that is ALREADY open, presented through the PendingCapture interface (roadmap R5
+    pre-warm on lock). The daemon opens the cameras while the screen is locked; when the unlock
+    attempt arrives the engine's open path finds this instead of calling open_async(), so there is
+    no V4L2 open (~0.4–2 s) on the critical path. The engine owns the wrapped Capture from then on
+    and closes it in its own `finally`, exactly as it would a freshly opened one — so ownership is
+    unambiguous and nothing leaks (golden rule 3)."""
+
+    def __init__(self, cap: "Capture"):
+        self.cap = cap
+        self.notes: list[str] = list(cap.notes)
+        self.primary = cap.spectra[0] if cap.spectra else ""
+
+    def wait_primary(self, timeout: float) -> None:
+        return None                              # already streaming
+
+    def result_primary(self, timeout: float | None = None) -> "Capture":
+        return self.cap
+
+    def result(self, timeout: float | None = None) -> "Capture":
+        return self.cap
+
+    def cancel(self) -> None:
+        return None                              # the engine closes the Capture; nothing half-open here
 
 
 LUX_WAIT_S = 2.5          # the ambient-light read may wake a sleeping sensor hub (~2 s measured)

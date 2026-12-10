@@ -74,7 +74,13 @@ jobs:
               printf "%s" "$COPR_CONFIG" > ~/.config/copr
               git config --global --add safe.directory /w
               git -C /w archive --prefix="ward-$VER/" -o ~/rpmbuild/SOURCES/ward-$VER.tar.gz HEAD
-              rpmbuild -bs /w/packaging/ward.spec \
+              # Force the spec Version to the tag before building, so a release cut by hand (with a
+              # stale "Version:" in ward.spec) still produces a matching SRPM instead of looking for a
+              # tarball that does not exist. The .deb already derives its version the same way; this
+              # keeps COPR equally drift-proof. (/w is mounted read-only, so build from a copy.)
+              cp /w/packaging/ward.spec ~/rpmbuild/ward.spec
+              sed -i "s/^Version:.*/Version:        $VER/" ~/rpmbuild/ward.spec
+              rpmbuild -bs ~/rpmbuild/ward.spec \
                 --define "_topdir $HOME/rpmbuild" --define "_sourcedir $HOME/rpmbuild/SOURCES"
               copr-cli build "$COPR_PROJECT" ~/rpmbuild/SRPMS/ward-*.src.rpm
             '

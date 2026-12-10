@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.13.0 — 2026-12-10
+
+### Added
+- App header and `ward enroll` banner now show the running version (e.g. "face unlock · v0.7.0")
+- `behaviour.sound` — a discreet confirmation chime in the enrol coach window (on by default; silent until the runtime ships a sound library).
+- Opt-in liveness.accept_strong_when_saturated (default off): accept a match well inside the gate when IR saturation forced the shadow voter to abstain — recovers over-exposed genuine unlocks (security trade-off)
+
+### Changed
+- Coach enroll polish: the head now eases between poses (no snapping); the camera chip is a clean self-view (the strange viewfinder box is gone); the start text is shorter
+- Coach render performance: the per-frame redraw moved from a perpetual 60fps GLib timeout to GTK's frame clock with a dirty/idle flag (vsync-aligned, auto-throttled when hidden, stops when static), and the stream-ui snapshot JPEG quality dropped 72→40 (~half the encode+decode cost, invisible on the small camera chip)
+- Enroll coach now SLIDES around the ring to where your head points (its position = guidance), so hitting a diagonal is 'slide the shield onto the glowing segment' — direct 2-D navigation instead of juggling yaw and pitch. The centre/hub hold now fills the ring so you see it working and hold still
+- Enroll coach tracking is steadier: a dead-band ignores the ~2° pose-estimator jitter so the head is rock-steady when you hold still, and follows real moves snappily so it's not laggy. The coverage ring no longer zooms when leaning in/out (only the head resizes gently, with clear in/out chevrons), and the on-screen text is shorter
+- Enroll coach visual polish pass (from a UI critique): clean ring (no black halos smearing into neighbouring green), next-direction arrow moved outside the ring, per-segment arrival is a light green pop while the full green-ring flash is reserved for the real finish, concentric soft shadow (no ghost outline), clean dashed-oval lean target, draw-on completion check, and friendly micro-animations (blink, happy bob on arrival, eyes glance to the target, segment-complete pops, breathing idle, constellation of coverage, spring-snap follow)
+- Enrol/calibrate now use a Coach: a 3-D shield demonstrates each pose to copy, with the live camera as a small chip — replaces the cue-drawn-over-your-face overlay. (`--classic` keeps the old coverage map.)
+- Enroll feedback: overshooting a direction now shows an amber 'ease back' arrow pointing back (you no longer swing way past the target), reaching one flashes the ring green decisively, and the extreme 'look down' target is softened to -20°
+- Enroll intro text no longer overlaps the coach (the shield drops down during the intro to give the text its own band). Lean passes now show DEPTH: the shield mirrors your real distance (grows as you lean in / shrinks as you lean back) and you fill a dashed target-size outline, instead of a fixed gentle resize
+- Enroll is now a Face-ID-style scan by default: the coach shield mirrors your live head position inside a coverage ring you fill by roaming (segments light green as covered, one arrow points to the next). No exact angles to hit; the eased follow removes the registration stutter. The old fixed-pose sweep is still available with --style guided
+- Enroll poses are less fussy: wider 12° arrival band, and the coach now says whether you are short of the target ("a little more"), past it ("ease back"), or on it ("hold still")
+- Guided-enroll window intro now describes the coach ("copy the coach") instead of "follow the arrow"
+- No more double admin prompts in the app: the polkit policy is now auth_admin_keep, so one authorisation covers a short burst (the first-run wizard, or an action and its follow-up store read, ask ONCE instead of per step); and an ordinary action no longer drags a privileged store re-read along just because the People page is open. Also: register directly from the cold People page without unlocking the list first, and the console no longer mislabels pkexec actions as 'sudo'
+- Smoother app navigation: drilling into the enroll/camera page slides left (back slides right) instead of an undirected crossfade, the coach fades in gently instead of popping, page crossfades are tuned to 200ms, and the auth-wait copy is calmer. All transitions honour the system's reduce-motion setting automatically
+
+### Fixed
+- Coach enroll: the live-camera chip no longer balloons to full size and cover the coach — a Gtk.Picture reports its paintable's natural size, which Gtk.Overlay gave the non-FILL chip, so a real frame grew it to 640x360; oversized frames are now scaled to the chip size
+- Coach head movement is smooth again: the spring follow added in 0.10.0 reached the target in ~2 frames, but the enroll loop only sends ~14-18 pose updates/s, so the head snapped to each update then waited (stutter). Reverted to a gentle ramped ease that glides continuously between the sparse updates
+- Enroll now re-centres on the user's neutral: the guided/ring scan measures your resting head pose during the intro and makes every target relative to it. Fixes the pose bias (a low laptop camera read a level head as looking up ~18°, which made the avatar mismatch your head and the down poses nearly unreachable)
+- IR saturation handling: meter the clipped-pixel fraction, flag a clipping face as "blown" even when its mean is mid-band (so the engine guides the user back), and cap exposure down on cameras with manual control
+- The 'look up' pose is reachable again, and the coach move is smooth: the nose-ratio pitch estimate saturates and inverts past ~+12° on a low laptop camera, so an +18° up target was impossible (the user pushed up until the estimate flipped to -45°) — up targets lowered to +12/+10 so they're held in-range. And the frame-clock redraw from 0.10.0 (which added lag) is reverted to the plain 60fps timer with the self-balancing ease that tested well
+
 ## 0.6.0 — 2026-12-07
 
 ### Added

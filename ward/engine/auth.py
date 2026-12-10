@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from . import brightness, calibration, config, emitter as emitmod, policy as polmod, replay as replaymod, store as storemod
-from .capture import SYNC_TOLERANCE_MS, Capture, CaptureError, Frame
+from .capture import SYNC_TOLERANCE_MS, Capture, CaptureError, Frame, ReadyCapture
 from .detect import Box, Models, fuse
 from .liveness import Result, Vote, active_ir, antispoof_cnn, cross_spectrum, motion, shadow
 from .quality import BLOWN_P95, MIN_FACE_PX, Quality, measure
@@ -178,7 +178,11 @@ class Engine:
             pass
 
     # ------------------------------------------------------------------ run ----
-    def authenticate(self, user: str) -> Outcome:
+    def authenticate(self, user: str, prewarm_cap: "Capture | None" = None) -> Outcome:
+        # prewarm_cap (roadmap R5): a Capture the daemon opened ahead of time while the screen was
+        # locked. Passed in, it is OURS to use or discard: if it covers the spectra this user needs
+        # it skips the camera open, otherwise we close it and open fresh. Either way it never
+        # survives this call. None on the in-process path (`ward-auth` with no daemon).
         t0 = time.monotonic()
         cams, rec, live, timing, beh = (self.cfg[k] for k in ("cameras", "recognition", "liveness", "timing", "behaviour"))
 
@@ -252,7 +256,17 @@ class Engine:
                 self._emitter = None
         # open the cameras in the background while the dlib models load: the two costs overlap
         # (roadmap R1; each V4L2 open blocks 150–500 ms in the driver and releases the GIL)
-        pending = replaymod.PendingReplay(replay_dir) if replay_dir else Capture.open_async(devices)
+        if replay_dir:
+            pending = replaymod.PendingReplay(replay_dir)
+        elif prewarm_cap is not None and not prewarm_cap.lost and set(devices) <= set(prewarm_cap.spectra):
+            pending = ReadyCapture(prewarm_cap)            # R5: reuse the lock-time pre-open, no V4L2 open now
+        else:
+            if prewarm_cap is not None:
+                try:
+                    prewarm_cap.close()                    # stale for this user (devices changed / camera lost): don't leak it
+                except Exception:
+                    pass
+            pending = Capture.open_async(devices)
         ph = self._phases = {}
         # Let the IR camera reach streaming BEFORE loading the dlib models: their load holds the GIL
         # for 1–2.5 s and stalled the open thread behind it, so the LEDs came on ~3 s into the

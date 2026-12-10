@@ -1,1 +1,0 @@
-- Enrol/calibrate now use a Coach: a 3-D shield demonstrates each pose to copy, with the live camera as a small chip — replaces the cue-drawn-over-your-face overlay. (`--classic` keeps the old coverage map.)
