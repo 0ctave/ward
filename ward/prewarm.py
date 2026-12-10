@@ -23,7 +23,6 @@ from __future__ import annotations
 
 import subprocess
 import threading
-import time
 
 IDLE_S = 20.0            # release the cameras this long after a lock with no attempt (calls/browser get them back)
 OPEN_TIMEOUT_S = 4.0     # bound the pre-open so a wedged driver can never hold camera_lock forever
