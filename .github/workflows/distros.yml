@@ -17,7 +17,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install podman
-        run: sudo apt-get update && sudo apt-get install -y podman
+        run: |
+          for i in 1 2 3; do sudo apt-get update && break || sleep 10; done
+          sudo apt-get install -y -o Acquire::Retries=3 podman
       - name: Portability matrix (Debian 12, Ubuntu 22.04, Fedora, Arch, openSUSE Tumbleweed)
         run: NET=host OUT="$RUNNER_TEMP/ward-containers" bash tests/containers/run.sh
       - name: Per-distro logs
