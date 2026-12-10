@@ -1,0 +1,1 @@
+- The recognition decision fuses each camera's frames once per attempt step instead of twice, trimming redundant work from the hot path (no behaviour change).
