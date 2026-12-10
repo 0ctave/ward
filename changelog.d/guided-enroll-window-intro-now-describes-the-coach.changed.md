@@ -1,1 +1,0 @@
-- Guided-enroll window intro now describes the coach ("copy the coach") instead of "follow the arrow"

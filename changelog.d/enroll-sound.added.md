@@ -1,1 +1,0 @@
-- `behaviour.sound` — a discreet confirmation chime in the enrol coach window (on by default; silent until the runtime ships a sound library).

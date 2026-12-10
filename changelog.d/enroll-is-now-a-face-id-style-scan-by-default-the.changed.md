@@ -1,1 +1,0 @@
-- Enroll is now a Face-ID-style scan by default: the coach shield mirrors your live head position inside a coverage ring you fill by roaming (segments light green as covered, one arrow points to the next). No exact angles to hit; the eased follow removes the registration stutter. The old fixed-pose sweep is still available with --style guided
