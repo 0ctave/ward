@@ -54,6 +54,28 @@ def cards():
     return _window("Ward", "gallery · cards", page)
 
 
+def lab():
+    """The live lab window in a busy, populated state — to verify the measurement readouts and the
+    decision reason stay width-stable as numbers update (the AdwWindow allocation-warning fix)."""
+    appui._load_css()
+    w = appui.LabWindow(evaluator=None)
+    # Simulate a mid-attempt frame without a camera: drive the labels the worker normally sets, with
+    # a deliberately long reason and varied-length numbers (the values that used to jitter the width).
+    for key, state in w.dec_rows.items():
+        state.set_label("ACCEPT" if key != "strict" else "—")
+        state.add_css_class("success" if key != "strict" else "fu-dim")
+    w.reason_lbl.set_label("balanced — RGB must agree when it sees you well · one liveness PASS, no FAILs · learning on")
+    ir = w.metric_rows["ir"]; rgb = w.metric_rows["rgb"]
+    ir[0].set_label("0.19  (gate 0.33)"); ir[2].set_label("R/centre"); ir[3].set_label("1.38 / 1.41")
+    rgb[0].set_label("1.02  (gate 0.33)"); rgb[2].set_label("R/ne"); rgb[3].set_label("–")
+    for voter, cls in (("cross", "ok"), ("shadow", "warn"), ("motion", "ok")):
+        w.votes_box.append(appui._pill(f"{voter} {'pass' if cls=='ok' else 'abstain'}", cls))
+    w.pose_lbl.set_label("yaw +12°  pitch -5°  ·  primary IR")
+    w.fps_lbl.set_label("28 fps")
+    appui._set_pill(w.p_light, "ok · face 71", "ok")
+    return w.win
+
+
 def empty_state():
     """How an empty page should look — Adw.StatusPage with one action."""
     page = Adw.StatusPage(title="No one is enrolled yet",

@@ -914,9 +914,9 @@ class LabWindow(_Shell):
         self.brighten = Gtk.CheckButton(label="Brighten dark frames"); self.brighten.set_active(True)
         self.brighten.add_css_class("caption"); under.append(self.brighten)
         self.p_light = _pill("Looking for a face"); under.append(self.p_light)
-        self.pose_lbl = Gtk.Label(xalign=0); self.pose_lbl.add_css_class("caption"); self.pose_lbl.add_css_class("fu-dim")
+        self.pose_lbl = Gtk.Label(xalign=0); self.pose_lbl.add_css_class("caption"); self.pose_lbl.add_css_class("fu-dim"); self.pose_lbl.add_css_class("numeric")
         self.pose_lbl.set_hexpand(True); under.append(self.pose_lbl)
-        self.fps_lbl = Gtk.Label(xalign=1); self.fps_lbl.add_css_class("caption"); self.fps_lbl.add_css_class("fu-dim"); under.append(self.fps_lbl)
+        self.fps_lbl = Gtk.Label(xalign=1); self.fps_lbl.add_css_class("caption"); self.fps_lbl.add_css_class("fu-dim"); self.fps_lbl.add_css_class("numeric"); under.append(self.fps_lbl)
         left.append(under)
 
         # ---- session card (under the preview: it belongs to the operator, not the measurement)
@@ -959,7 +959,11 @@ class LabWindow(_Shell):
             r.append(state); r.append(col)
             dec.append(r)
             self.dec_rows[key] = state
-        self.reason_lbl = Gtk.Label(xalign=0); self.reason_lbl.add_css_class("caption"); self.reason_lbl.add_css_class("fu-dim")
+        # wrap + a max width: the reason is per-frame free text (distances, voter names), so an
+        # unwrapped label would grow/shrink the window's minimum width every frame (the "needs 1185,
+        # got 1183" allocation warning). Wrapping pins its min width to the longest word.
+        self.reason_lbl = Gtk.Label(xalign=0, wrap=True); self.reason_lbl.set_max_width_chars(44)
+        self.reason_lbl.add_css_class("caption"); self.reason_lbl.add_css_class("fu-dim")
         dec.append(self.reason_lbl)
         right.append(dec)
 
@@ -973,12 +977,12 @@ class LabWindow(_Shell):
         for i, sp in enumerate(("ir", "rgb")):
             name = Gtk.Label(xalign=0, label=sp.upper()); name.add_css_class("heading"); grid.attach(name, 0, 1 + i, 1, 1)
             rawbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-            rawval = Gtk.Label(xalign=0, label="–"); rawval.add_css_class("caption")
+            rawval = Gtk.Label(xalign=0, label="–"); rawval.add_css_class("caption"); rawval.add_css_class("numeric")
             rawbar = MetricBar(); rawbox.append(rawval); rawbox.append(rawbar); rawbox.set_size_request(150, -1)
             grid.attach(rawbox, 1, 1 + i, 1, 1)
             lab = Gtk.Label(xalign=0, label="–"); lab.add_css_class("caption"); lab.set_size_request(86, -1); grid.attach(lab, 2, 1 + i, 1, 1)
             wbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-            wval = Gtk.Label(xalign=0, label="–"); wval.add_css_class("caption")
+            wval = Gtk.Label(xalign=0, label="–"); wval.add_css_class("caption"); wval.add_css_class("numeric")
             wbar = MetricBar(ratio=True); wbox.append(wval); wbox.append(wbar); wbox.set_size_request(150, -1)
             grid.attach(wbox, 3, 1 + i, 1, 1)
             self.metric_rows[sp] = (rawval, rawbar, lab, wval, wbar, name)
@@ -996,7 +1000,7 @@ class LabWindow(_Shell):
             sl = Gtk.Label(xalign=0, label=text); sl.add_css_class("caption"); sl.set_size_request(170, -1); srow.append(sl)
             sc = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, lo, hi, 0.01); sc.set_hexpand(True); sc.set_draw_value(False)
             sc.set_value(float(self.ev.thresholds[key]) if self.ev else (0.4 if key == "certainty" else 0.55))
-            val = Gtk.Label(xalign=1, label=f"{sc.get_value():.2f}"); val.add_css_class("caption"); val.set_size_request(36, -1)
+            val = Gtk.Label(xalign=1, label=f"{sc.get_value():.2f}"); val.add_css_class("caption"); val.add_css_class("numeric"); val.set_size_request(36, -1)
             sc.connect("value-changed", self._on_scale, key, val)
             srow.append(sc); srow.append(val); met.append(srow)
             self.scales[key] = sc
@@ -1114,7 +1118,6 @@ class LabWindow(_Shell):
     # -- run: the evaluator IS the step source
     def run(self, ev) -> None:
         self.ev = ev
-        lab = self.labmod
 
         def step():
             for k in self.keys():

@@ -1,0 +1,1 @@
+- The lab window no longer jitters its width (and spams GTK allocation warnings) as the live measurement numbers and decision reason update.
