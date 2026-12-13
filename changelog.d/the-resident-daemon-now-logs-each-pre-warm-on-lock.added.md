@@ -1,0 +1,1 @@
+- The resident daemon now logs each pre-warm-on-lock action (arm / reuse / release / failure) to the journal, and the hold window is configurable via timing.prewarm_idle_s — so you can see whether an unlock actually skipped the camera-open, and extend the pre-open to cover a longer absence.
