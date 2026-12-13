@@ -210,10 +210,15 @@ def serve(path: str = SOCK) -> int:
     iv = watchdog_interval()
     if iv:
         threading.Thread(target=watchdog_loop, args=(res, iv), daemon=True, name="watchdog").start()
-    if res.cfgmod.load().get("timing", {}).get("prewarm_on_lock", True):
+    timing = res.cfgmod.load().get("timing", {})
+    if timing.get("prewarm_on_lock", True):
         try:                                                   # roadmap R5: open the cameras while locked so unlock is instant
             from . import prewarm as prewarmmod
-            res.prewarm = prewarmmod.Prewarm(res.cfgmod, res.lock)
+            # How long to hold the pre-opened cameras after a lock. The default (20 s) only helps if
+            # you return quickly; raise timing.prewarm_idle_s to cover a longer absence (at the cost
+            # of the camera being unavailable to calls/the browser for that window while locked).
+            idle_s = float(timing.get("prewarm_idle_s", prewarmmod.IDLE_S))
+            res.prewarm = prewarmmod.Prewarm(res.cfgmod, res.lock, idle_s=idle_s)
             prewarmmod.start(res.prewarm)
         except Exception as e:                                 # pre-warm is a speed-up, never a dependency
             print(f"wardd: pre-warm-on-lock unavailable: {e}", flush=True)
