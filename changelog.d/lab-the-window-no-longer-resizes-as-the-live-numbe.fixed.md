@@ -1,0 +1,1 @@
+- Lab: the window no longer resizes as the live numbers change — every per-frame label and pill is pinned to a constant width, and the decision/votes lines are single-line, so the layout holds steady (it now also opens ~110px narrower).
