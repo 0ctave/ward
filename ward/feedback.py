@@ -129,20 +129,9 @@ class Feedback:
         # never writes to gdm's display. Try PAM_TTY (normalised: sudo may give "pts/3" without the
         # /dev prefix), then the process's controlling terminal (/dev/tty).
         if not self.tty and not verbose and self.service in TERMINAL_SERVICES:
-            pam_tty = self.env.get("PAM_TTY", "")
-            candidates = []
-            if pam_tty:
-                candidates.append(pam_tty if pam_tty.startswith("/") else "/dev/" + pam_tty)
-            candidates.append("/dev/tty")                        # the controlling terminal, if any
-            for cand in candidates:
-                try:
-                    f = open(cand, "w")
-                except OSError:
-                    continue
-                if f.isatty():
-                    self._own_tty = f; self.err = f; self.tty = True
-                    break
-                f.close()
+            f = self._open_terminal(self.env.get("PAM_TTY", ""))
+            if f is not None:
+                self._own_tty = f; self.err = f; self.tty = True
         self.pam = (not self.tty) and "PAM_TYPE" in self.env
         self.colour = self.tty and self.env.get("NO_COLOR") is None
         self.spinner: _Spinner | None = None
@@ -155,6 +144,26 @@ class Feedback:
             return bool(stream.isatty())
         except (AttributeError, ValueError):
             return False
+
+    @staticmethod
+    def _open_terminal(pam_tty: str):
+        """The caller's terminal for the sudo/su spinner (its stderr went to /dev/null), or None when
+        there is no usable one. Tries PAM_TTY (normalised) then the process's controlling terminal
+        (/dev/tty). A seam, so a test can simulate 'no terminal' deterministically regardless of
+        whether the runner itself has a controlling tty."""
+        candidates = []
+        if pam_tty:
+            candidates.append(pam_tty if pam_tty.startswith("/") else "/dev/" + pam_tty)
+        candidates.append("/dev/tty")
+        for cand in candidates:
+            try:
+                f = open(cand, "w")
+            except OSError:
+                continue
+            if f.isatty():
+                return f
+            f.close()
+        return None
 
     # -- channels -----------------------------------------------------------------
     def _pam_line(self, text: str) -> None:
