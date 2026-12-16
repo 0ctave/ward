@@ -1,1 +1,1 @@
-- Lab: the live preview no longer stutters — face embedding (which holds the GIL) now runs on a throttle while you watch, so the video stays smooth; it still evaluates every frame while recording.
+- Lab: the live preview no longer stutters. Face embedding (which holds the GIL for ~85 ms) now runs in a background process, so the video stays at camera rate while the numbers refresh continuously; recording still evaluates every frame, and if the worker can't start it falls back to an in-process throttle.
