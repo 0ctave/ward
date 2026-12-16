@@ -1,0 +1,1 @@
+- Lab: the liveness vote pills no longer flicker — they are rebuilt only when the votes change, not on every frame.
