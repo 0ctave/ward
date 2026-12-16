@@ -12,8 +12,9 @@ from __future__ import annotations
 
 import csv
 import os
+import sys
 import time
-from collections import deque
+from collections import deque, namedtuple
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -51,6 +52,12 @@ POLICY_TEXT = {
     "strict": "gate −0.05 · RGB match required · no whitened path · a shadow/CNN PASS required",
 }
 KINDS = ("genuine", "impostor", "spoof")   # for FRR/FAR: who the recorded subject really is
+
+# What the preview needs from an observation: just a frame to draw and a face box to outline. The lab
+# window reads last_obs[view][-1].frame / .box (ward/appui.py). In worker mode the parent fills this
+# with a cheap YuNet detect every frame (no dlib) so the overlay box tracks at camera rate while the
+# numbers trail by one embed; the in-process path fills it the same way. Keeps appui unchanged.
+_LightObs = namedtuple("_LightObs", ["frame", "box"])
 
 
 @dataclass
@@ -133,9 +140,22 @@ class LiveEvaluator:
         self.last_fused: dict = {}
         self.n_steps = 0          # total frame-sets processed and how many carried a face (for face_fraction)
         self.n_face = 0
+        # Worker-process embed (lab window only; opt-in via open(worker=True)). The GIL-heavy
+        # evaluate() runs in a spawn child so the preview stays smooth; the in-process throttled
+        # path above is the fallback. None = run everything in-process (today's known-good path).
+        self._worker = None
+        self._seq = 0             # monotonic submit counter for in-order result attribution
+        self._respawns = 0
+        self._prev_box: dict = {}  # last preview box per spectrum, to seed the cheap parent-side detect
+        self._last_capture_ms = 0.0
+        self._worker_err_logged = False
 
     # -- lifecycle ------------------------------------------------------------
-    def open(self) -> None:
+    def open(self, worker: bool = False) -> None:
+        """Open the cameras. `worker=True` (the lab window) also spawns a background process for the
+        GIL-heavy embed so the live preview stays smooth; text mode and `ward calibrate` pass False and
+        run fully in-process (they read last_fused synchronously, which the worker can't provide).
+        WARD_LAB_WORKER=0 forces the worker off everywhere (tests, debugging)."""
         hw.apply()                                 # bound the OpenCV thread count (keeps the loop responsive)
         paths, notes = config.camera_paths(self.cfg)
         self.notes = notes
@@ -146,7 +166,11 @@ class LiveEvaluator:
         self.cap = Capture(self.devices)
         self.cap.warm_up(5)
         self.obs = {s: deque(maxlen=self.window) for s in self.devices}
-        self.models.preload()
+        want_worker = worker and os.environ.get("WARD_LAB_WORKER") != "0"
+        self._worker = self._make_worker() if want_worker else None
+        if self._worker is None:
+            self.models.preload()                  # in-process path embeds here; warm dlib up front
+        # else: the parent only needs YuNet for the preview box (loads lazily); dlib lives in the child.
 
     def record_frames(self, directory) -> Path:
         from .replay import Recorder
@@ -155,6 +179,12 @@ class LiveEvaluator:
 
     def close(self) -> None:
         self.stop_recording()
+        if self._worker is not None:               # before cap.close(): a wedged child must never hang
+            try:                                   # shutdown, and the camera must be released cleanly
+                self._worker.close()
+            except Exception:
+                pass
+            self._worker = None
         if self.recorder is not None:
             self.recorder.close(); self.recorder = None
         if self.cap:
@@ -193,6 +223,11 @@ class LiveEvaluator:
 
     # -- evaluation ---------------------------------------------------------------
     def step(self) -> Sample | None:
+        """One live step. Reads a frame-set, keeps the preview fresh at camera rate (cheap YuNet box,
+        no dlib), then produces the measured numbers. With a worker it submits the frame-set and drains
+        finished results asynchronously (the preview never waits on the ~85 ms embed); otherwise it runs
+        the throttled in-process pipeline — which is also the fallback whenever the worker is absent or
+        has died. Recording always uses the dense in-process path so no recorded sample is dropped."""
         if self.cap is None:
             return None
         clk = time.monotonic
@@ -200,33 +235,69 @@ class LiveEvaluator:
         fs = self.cap.read_set()
         if not fs:
             return None
+        self._last_capture_ms = round((clk() - t_cap) * 1000, 1)
         if self.recorder is not None:
             self.recorder.write(fs)
+        self.last_frames = fs
+        self._fps_n += 1
+        if clk() - self._fps_t >= 1.0:
+            self.fps = self._fps_n / (clk() - self._fps_t); self._fps_n, self._fps_t = 0, clk()
+        # Camera-rate preview overlay: a cheap detect per spectrum (YuNet ~4 ms, no dlib). The box
+        # tracks the live frame even while the numbers (from the worker) trail by one embed.
+        recording = self.recording or self.recorder is not None
+        # In worker mode evaluate() runs in the child with no camera, so auth's exposure steering would
+        # be lost; drive the real device here at camera rate instead. In every in-process case evaluate()
+        # already steers via _observe(cap), so steer here only in the async worker path (never doubled).
+        steer = self._worker is not None and not recording and self.cap is not None
+        for sp, fr in fs.items():
+            try:
+                box = self.models.detect(fr.gray, self._prev_box.get(sp))
+            except Exception:
+                box = None
+            self._prev_box[sp] = box
+            self.last_obs[sp] = [_LightObs(fr, box)]
+            if steer and box is not None:
+                try:
+                    self.cap.meter(sp, fr.gray, box)   # meter + steer; a no-op unless the camera takes manual exposure
+                except Exception:
+                    pass
 
-        # Live-view throttle: the embed below (~85 ms, holds the GIL) is what stalls the preview. When
-        # we are NOT recording, skip it unless EVAL_INTERVAL_MS has passed since the last evaluation —
-        # just refresh the preview frame and fps and reuse the last Sample, so the video stays smooth.
-        # Recording always evaluates every frame, so recorded samples stay dense.
-        due = self.recording or (self.recorder is not None) or self.last is None \
-            or (t_cap - self._last_eval) * 1000 >= EVAL_INTERVAL_MS
-        if not due:
-            self.last_frames = fs
-            self._fps_n += 1
-            if t_cap - self._fps_t >= 1.0:
-                self.fps = self._fps_n / (t_cap - self._fps_t); self._fps_n, self._fps_t = 0, t_cap
-            return self.last
-        self._last_eval = t_cap
+        if recording or self._worker is None:
+            # In-process path (today's known-good). Throttle only when NOT recording; recording forces
+            # a dense evaluation of every frame so recorded samples stay complete.
+            due = recording or self.last is None or (t_cap - self._last_eval) * 1000 >= EVAL_INTERVAL_MS
+            if not due:
+                return self.last
+            self._last_eval = t_cap
+            return self._finish(self.evaluate(fs, self.cap))
 
+        # Worker path: the child owns the GIL-heavy embed. Submit the freshest set (dropped silently if
+        # the child is still busy — backpressure, never blocks) and absorb whatever finished.
+        if not self._worker.alive:
+            self._respawn_or_disable_worker()
+            return self.last if self.last is not None else self._empty_sample()
+        self._worker.submit(self._seq, fs); self._seq += 1
+        for kind, _seq, payload in self._worker.drain():
+            if kind == "ok":
+                self._finish(payload)
+            else:
+                self._log_worker_error(payload)
+        return self.last if self.last is not None else self._empty_sample()
+
+    def evaluate(self, fs: dict, cap=None) -> Sample:
+        """The GIL-heavy pipeline for one frame-set: observe (detect + embed) → fuse → recognise →
+        liveness → pose. Appends to self.obs for multi-frame fusion and returns a Sample with the
+        measured facts but decisions/reason unset (the parent fills those from live thresholds). Pure
+        apart from self.obs, so it runs identically in the parent (cap=self.cap) or the worker process
+        (cap=None — no camera there, so exposure metering falls back to the frame)."""
+        clk = time.monotonic
         cams, rec, live = self.cfg["cameras"], self.cfg["recognition"], self.cfg["liveness"]
         t_obs = clk()
         for s, fr in fs.items():
+            if s not in self.obs:
+                self.obs[s] = deque(maxlen=self.window)
             prev = next((o.box for o in reversed(self.obs[s]) if o.box is not None), None)
-            self.obs[s].append(self.engine._observe(fr, s, cams, rec, prev, self.cap))
-        self._fps_n += 1
-        self.n_steps += 1
-        if time.monotonic() - self._fps_t >= 1.0:
-            self.fps = self._fps_n / (time.monotonic() - self._fps_t); self._fps_n, self._fps_t = 0, time.monotonic()
-
+            self.obs[s].append(self.engine._observe(fr, s, cams, rec, prev, cap))
         obs = {s: list(d) for s, d in self.obs.items()}
         st = self.store
         faces, raw, label, wd, wthr, light = {}, {}, {}, {}, {}, {}
@@ -270,20 +341,60 @@ class LiveEvaluator:
             except Exception:
                 pass
         t_end = clk()
-        timings = {"capture": round((t_obs - t_cap) * 1000, 1), "observe": round((t_rec - t_obs) * 1000, 1),
+        timings = {"observe": round((t_rec - t_obs) * 1000, 1),
                    "recognise": round((t_live - t_rec) * 1000, 1), "liveness": round((t_pose - t_live) * 1000, 1),
                    "pose": round((t_end - t_pose) * 1000, 1)}
-        sample = Sample(time.time(), self.subject, self.primary, faces, raw, label, wd, wthr, votes, light,
-                        yaw, pitch, roll=roll, face_w=face_w, kind=self.kind, rgb_sees_well=rgb_sees_well, timings=timings)
+        self.last_fused = fused           # parent-side only matters on the in-process path (calibration reads it)
+        return Sample(time.time(), self.subject, self.primary, faces, raw, label, wd, wthr, votes, light,
+                      yaw, pitch, roll=roll, face_w=face_w, kind=self.kind, rgb_sees_well=rgb_sees_well, timings=timings)
+
+    def _finish(self, sample: Sample) -> Sample:
+        """Stamp a freshly-evaluated Sample with the live parent state (subject/kind, the preset
+        decisions under the current slider thresholds, the capture time), count it and record it. Runs
+        in the parent for both paths, so the sliders and the 3-policy decision stay instant and local."""
+        sample.subject = self.subject
+        sample.kind = self.kind
+        sample.timings.setdefault("capture", self._last_capture_ms)
         sample.decisions, sample.reason = self.decide(sample)
-        if any(faces.values()):
+        self.n_steps += 1
+        if any(sample.faces.values()):
             self.n_face += 1
             self._record(sample)          # always kept in memory; CSV only when recording a named subject
         self.last = sample
-        self.last_frames = fs
-        self.last_obs = obs
-        self.last_fused = fused
         return sample
+
+    def _empty_sample(self) -> Sample:
+        """A transient no-face Sample so the preview renders from the first frame, before the worker has
+        returned anything. Not recorded and not stored as self.last."""
+        return Sample(time.time(), self.subject, self.primary, {}, {}, {}, {}, {}, [], {}, None, None, kind=self.kind)
+
+    # -- worker process (lab window only) -----------------------------------------
+    def _make_worker(self, factory=None):
+        """Spawn the embed worker, or return None on any failure (fall back to in-process, never raise —
+        the lab window must not crash just because a background process couldn't start)."""
+        try:
+            return (factory or _LabWorker)(self.user, self.cfg, self.devices, self.primary, self.window)
+        except Exception as e:                       # pragma: no cover - spawn failure is environment-specific
+            print(f"ward lab: embed worker unavailable ({e}); the preview will embed in-process", file=sys.stderr)
+            return None
+
+    def _respawn_or_disable_worker(self) -> None:
+        """The child died. Restart it up to twice (a fresh child only loses in-flight jobs and a few
+        frames of fusion history — all durable state is parent-owned), then coast on the in-process
+        throttled path for good."""
+        code = getattr(getattr(self._worker, "proc", None), "exitcode", None)
+        if self._respawns < 2:
+            self._respawns += 1
+            print(f"ward lab: embed worker exited (code {code}); restarting ({self._respawns}/2)", file=sys.stderr)
+            self._worker = self._make_worker()
+        else:
+            print("ward lab: embed worker keeps dying; embedding in-process from here", file=sys.stderr)
+            self._worker = None
+
+    def _log_worker_error(self, tb: str) -> None:
+        if not self._worker_err_logged:
+            self._worker_err_logged = True
+            print(f"ward lab: a frame failed in the embed worker (further such errors silenced):\n{tb}", file=sys.stderr)
 
     # -- decision -----------------------------------------------------------------
     def _knobs(self, level: str) -> dict:
@@ -356,6 +467,96 @@ class LiveEvaluator:
         """Fraction of processed frame-sets that carried a usable face — a basic liveness-of-session
         signal (a low number means the camera rarely sees you)."""
         return (self.n_face / self.n_steps) if self.n_steps else 0.0
+
+
+# -- embed worker process (lab window live preview) -----------------------------------------------
+#
+# The live preview must stay smooth, but dlib embeddings hold the GIL for ~85 ms — on the UI thread
+# that stalls everything. So the GIL-heavy evaluate() runs in a spawn child (mirrors gui._Sampler):
+# the parent streams raw frame-sets down a bounded queue and drains Samples back. Only picklable data
+# crosses — numpy frames down, a Sample of scalars up; no camera, cv2, dlib or GTK object is ever
+# pickled. The child builds its own Engine/Models/Store from (user, cfg). Spawn (not fork) because the
+# parent already holds the camera + GTK; keep this module import-time side-effect-free (spawn re-imports
+# it) — ward/__main__.py's `if __name__ == "__main__"` guard stops the CLI from re-running in the child.
+
+def _lab_worker_main(req, res, user, cfg, devices, primary, window) -> None:
+    """Child entrypoint: build an evaluator with no camera, then embed whatever frame-sets arrive."""
+    import traceback
+    from .. import hw
+    hw.apply()                                       # NON-NEGOTIABLE: else the parent + child both grab
+    ev = LiveEvaluator(user, cfg, window)            # every core and the embed balloons ~85 ms -> ~500 ms
+    ev.devices = dict(devices)
+    ev.primary = primary
+    ev.obs = {s: deque(maxlen=window) for s in devices}
+    ev.models.preload()
+    while True:
+        job = req.get()
+        if job is None:                              # sentinel: clean shutdown
+            break
+        _tag, seq, fs = job
+        try:
+            res.put(("ok", seq, ev.evaluate(fs, cap=None)))
+        except Exception:                            # one bad frame must never kill the worker
+            res.put(("err", seq, traceback.format_exc()))
+
+
+class _LabWorker:
+    """Parent-side handle for the embed child — same spawn/queue/cancel_join_thread/daemon/None-sentinel
+    shape as gui._Sampler. submit() never blocks (drops when the child is busy); drain() is non-blocking;
+    close() drains in-flight work, then stops the child."""
+
+    def __init__(self, user: str, cfg: dict, devices: dict, primary: str, window: int):
+        import multiprocessing as mp
+        ctx = mp.get_context("spawn")
+        self.req = ctx.Queue(maxsize=1)              # live view only wants the freshest set; drop stale
+        self.res = ctx.Queue()
+        self.req.cancel_join_thread()                # a dead child must never block interpreter exit
+        self.res.cancel_join_thread()
+        self.proc = ctx.Process(target=_lab_worker_main,
+                                args=(self.req, self.res, user, cfg, devices, primary, window), daemon=True)
+        self.proc.start()
+        self.pending = 0
+
+    @property
+    def alive(self) -> bool:
+        return self.proc.is_alive()
+
+    def submit(self, seq: int, fs: dict) -> bool:
+        import queue
+        try:
+            self.req.put_nowait(("frame", seq, fs))
+        except queue.Full:
+            return False
+        self.pending += 1
+        return True
+
+    def drain(self) -> list:
+        import queue
+        out = []
+        while True:
+            try:
+                out.append(self.res.get_nowait())
+            except queue.Empty:
+                break
+        self.pending = max(0, self.pending - len(out))
+        return out
+
+    def close(self, timeout: float = 3.0) -> list:
+        import queue
+        drained = []
+        end = time.monotonic() + timeout
+        while self.pending > 0 and self.proc.is_alive() and time.monotonic() < end:
+            drained += self.drain()
+            if self.pending > 0:
+                time.sleep(0.02)
+        try:
+            self.req.put_nowait(None)
+        except queue.Full:
+            pass
+        self.proc.join(1.0)
+        if self.proc.is_alive():
+            self.proc.terminate()
+        return drained
 
 
 # -- insight aggregators (pure; over recorded Samples — the data the lab Insights view charts) --------

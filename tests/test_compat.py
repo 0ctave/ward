@@ -208,6 +208,10 @@ class Lab(unittest.TestCase):
         self.assertIn("strict", last.decisions)
         self.assertTrue(last.decisions["convenience"], last.reason)
         self.assertIsNotNone(last.yaw)                       # pose ran on the synthetic landmarks
+        # evaluate()/\_finish fill every latency stage (evaluate emits observe/recognise/liveness/pose,
+        # _finish adds capture) and last_fused — which `ward calibrate` reads synchronously in-process.
+        self.assertEqual(set(last.timings), {"capture", "observe", "recognise", "liveness", "pose"})
+        self.assertIsNotNone(ev.last_fused.get("ir"))
         rows = ev.summary()
         self.assertEqual(rows[0]["subject"], "me"); self.assertGreater(rows[0]["n"], 0)
         self.assertIn("me", labmod.format_summary(rows))
