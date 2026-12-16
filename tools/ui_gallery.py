@@ -76,6 +76,20 @@ def lab():
     return w.win
 
 
+def lab_quiet():
+    """The same window with NOTHING recognised (dashes, empty pose, no vote pills, overexposed pill)
+    and a longer worst-case model label. Rendered beside lab() it must come out the SAME width — that
+    is the test: the window no longer resizes as the live values change frame to frame."""
+    appui._load_css()
+    w = appui.LabWindow(evaluator=None)
+    # worst-case content for the fields that used to drive width: a long model label, a long light pill
+    w.metric_rows["ir"][2].set_label("owner/glasses")   # longer than "R/centre" — must still be capped
+    appui._set_pill(w.p_light, "Face overexposed", "warn")
+    w.votes_box.append(appui._pill("no face"))          # the real no-face state always shows this pill
+    w.fps_lbl.set_label("7 fps")
+    return w.win
+
+
 def empty_state():
     """How an empty page should look — Adw.StatusPage with one action."""
     page = Adw.StatusPage(title="No one is enrolled yet",
