@@ -999,6 +999,7 @@ class LabWindow(_Shell):
             grid.attach(lab, 2, 1 + i, 1, 1)
             wbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
             wval = Gtk.Label(xalign=0, label="–"); wval.add_css_class("caption"); wval.add_css_class("numeric")
+            wval.set_ellipsize(Pango.EllipsizeMode.END); wval.set_max_width_chars(18)   # whitened distance is unbounded; cap so a big value can't widen the 150 slot
             wbar = MetricBar(ratio=True); wbox.append(wval); wbox.append(wbar); wbox.set_size_request(150, -1)
             grid.attach(wbox, 3, 1 + i, 1, 1)
             self.metric_rows[sp] = (rawval, rawbar, lab, wval, wbar, name)
