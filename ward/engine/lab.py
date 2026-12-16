@@ -40,6 +40,11 @@ LAB_DIR = _lab_dir()
 # The real shipping security presets, compared side by side. These resolve through the SAME knobs auth
 # uses at attempt time (ward/engine/policy.py), so a column shows what that service would really decide.
 POLICIES = ("convenience", "balanced", "strict")
+
+# Live-view embed throttle (ms). The dlib embedding (~85 ms) holds the GIL, so doing it every frame
+# stalls the preview continuously. When NOT recording, re-embed+evaluate at most this often and keep
+# the preview fresh in between — the numbers refresh several times a second, the video stays smooth.
+EVAL_INTERVAL_MS = 200
 POLICY_TEXT = {
     "convenience": "raw ≤ gate or the whitened path · one liveness PASS, no FAIL",
     "balanced": "+ RGB must agree when it sees you well · one PASS, no FAIL (default)",
@@ -121,6 +126,11 @@ class LiveEvaluator:
         self.recorder = None                       # replay.Recorder when --record-frames is on
         self.fps = 0.0
         self._fps_t, self._fps_n = time.monotonic(), 0
+        self._last_eval = 0.0     # live-view embed throttle (see step): keeps the preview smooth
+        self.last = None          # last evaluated Sample (reused on throttled frames)
+        self.last_frames: dict = {}
+        self.last_obs: dict = {}
+        self.last_fused: dict = {}
         self.n_steps = 0          # total frame-sets processed and how many carried a face (for face_fraction)
         self.n_face = 0
 
@@ -192,6 +202,21 @@ class LiveEvaluator:
             return None
         if self.recorder is not None:
             self.recorder.write(fs)
+
+        # Live-view throttle: the embed below (~85 ms, holds the GIL) is what stalls the preview. When
+        # we are NOT recording, skip it unless EVAL_INTERVAL_MS has passed since the last evaluation —
+        # just refresh the preview frame and fps and reuse the last Sample, so the video stays smooth.
+        # Recording always evaluates every frame, so recorded samples stay dense.
+        due = self.recording or (self.recorder is not None) or self.last is None \
+            or (t_cap - self._last_eval) * 1000 >= EVAL_INTERVAL_MS
+        if not due:
+            self.last_frames = fs
+            self._fps_n += 1
+            if t_cap - self._fps_t >= 1.0:
+                self.fps = self._fps_n / (t_cap - self._fps_t); self._fps_n, self._fps_t = 0, t_cap
+            return self.last
+        self._last_eval = t_cap
+
         cams, rec, live = self.cfg["cameras"], self.cfg["recognition"], self.cfg["liveness"]
         t_obs = clk()
         for s, fr in fs.items():
