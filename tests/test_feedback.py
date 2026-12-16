@@ -98,9 +98,14 @@ class Channels(unittest.TestCase):
         fb = feedback.Feedback("octave", {}, err=io.StringIO(), out=io.StringIO(),
                                env={"PAM_TYPE": "auth", "PAM_SERVICE": "gdm-password", "PAM_TTY": "/dev/tty1"})
         self.assertFalse(fb.tty); self.assertTrue(fb.pam)
-        fb = feedback.Feedback("octave", {}, err=io.StringIO(), out=io.StringIO(),
-                               env={"PAM_TYPE": "auth", "PAM_SERVICE": "sudo", "PAM_TTY": "/dev/tty1"})
-        self.assertFalse(fb.tty); self.assertTrue(fb.pam)
+        # sudo with a bare VT name it can't open and NO controlling terminal → PAM channel stays.
+        # Patch the terminal probe to None so this holds whether or not the test runner itself has a
+        # controlling tty (interactively, /dev/tty would otherwise be found and win).
+        import unittest.mock as mock
+        with mock.patch.object(feedback.Feedback, "_open_terminal", return_value=None):
+            fb = feedback.Feedback("octave", {}, err=io.StringIO(), out=io.StringIO(),
+                                   env={"PAM_TYPE": "auth", "PAM_SERVICE": "sudo", "PAM_TTY": "/dev/tty1"})
+            self.assertFalse(fb.tty); self.assertTrue(fb.pam)
 
     def test_verbose_disables_the_spinner(self):
         fb = feedback.Feedback("octave", {}, verbose=True, err=_Tty(), out=io.StringIO(), env={})
