@@ -67,7 +67,7 @@ def cmd_lab(args) -> int:
     if not ev.store.models:
         ui.fail(f"no models for {user} — enroll first"); return 1
     try:
-        ev.open()
+        ev.open(worker=not args.text)   # the GUI preview embeds in a background process; text mode stays in-process
     except CaptureError as e:
         ui.fail(str(e)); return 1
     if getattr(args, "record_frames", None):

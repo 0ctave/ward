@@ -654,6 +654,24 @@ That is how reliability is measured: the owner across poses and lighting should 
 ~100 % under all policies with raw distances far under the gate; other people and spoof
 attempts should score 0 % with raw distances above the hard cap or liveness FAILs.
 
+**Keeping the live preview smooth.** The dlib embedding holds the GIL for ~85 ms, so running the
+full pipeline on the UI thread every frame stalled the preview (the same problem enrolment solved).
+The lab **window** therefore opens with `open(worker=True)`, which spawns a child process (the same
+`spawn`/queue/`cancel_join_thread`/daemon pattern as `gui._Sampler`): the parent owns the camera and
+each frame does only a cheap YuNet detect for the overlay box (no dlib), submits the frame-set to the
+child over a bounded queue, and drains finished `Sample`s asynchronously. The child rebuilds its own
+`Engine`/`Models`/`Store` from `(user, cfg)` and runs the GIL-heavy `evaluate()` (observe → fuse →
+recognise → liveness → pose); only numpy frames go down and a `Sample` of scalars comes back — no
+camera, cv2 or dlib object is ever pickled. The decision (all three policies, live slider thresholds),
+recording and the summary stay parent-side, so the numbers trail the frame by one embed but the video
+runs at camera rate. It is **fail-open for a dev tool**: if the child cannot start, dies, or errors on
+a frame, the lab silently falls back to the in-process throttled path (`EVAL_INTERVAL_MS`) — which is
+also what `ward lab --text` and `ward calibrate` always use (`worker=False`), because they read the
+fused embedding synchronously. `WARD_LAB_WORKER=0` forces the worker off everywhere. Because the child
+has no camera, the parent meters and steers exposure itself each frame so worker mode still drives the
+camera exactly as auth does. (Earlier, cheaper step: a plain throttle that re-embeds at most every
+200 ms — still the fallback here.)
+
 ## 13. Testing
 
 - **Unit:** recorded frame sequences under `tests/fixtures/` (real, phone replay, print, IR print, dark) — the pipeline must produce the expected reason for each. Fixtures are contributed frames, never embeddings of real users.
