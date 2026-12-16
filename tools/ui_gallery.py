@@ -84,6 +84,8 @@ def lab_quiet():
     w = appui.LabWindow(evaluator=None)
     # worst-case content for the fields that used to drive width: a long model label, a long light pill
     w.metric_rows["ir"][2].set_label("owner/glasses")   # longer than "R/centre" — must still be capped
+    w.metric_rows["ir"][0].set_label("12.40  (gate 0.33)")   # big raw (stranger) — capped in its slot
+    w.metric_rows["ir"][3].set_label("152.30 / 1.41")        # big whitened distance — must not widen the grid
     appui._set_pill(w.p_light, "Face overexposed", "warn")
     w.votes_box.append(appui._pill("no face"))          # the real no-face state always shows this pill
     w.fps_lbl.set_label("7 fps")
