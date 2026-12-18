@@ -38,6 +38,11 @@ samples_*/
 frames/
 lab/
 *.ndjson
+# Replay corpora: recorded frame sets contain the user's face — keep them local, never commit.
+# `ward lab --record-frames <dir>` and `ward benchmark replay <dir>` (roadmap L7).
+*corpus/
+*-corpus/
+replay-corpus/
 # Datasets (LFW, CelebA-Spoof, CASIA-SURF, WMCA): research-only, never bundle:
 lfw/
 CelebA_Spoof/
