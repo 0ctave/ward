@@ -37,7 +37,7 @@ from .setup import (  # noqa: F401
 )
 
 
-BENCHMARKS = {"lfw": "lfw", "spoof": "celeba_spoof", "ir": "ir_pad", "redteam": "redteam"}
+BENCHMARKS = {"lfw": "lfw", "spoof": "celeba_spoof", "ir": "ir_pad", "redteam": "redteam", "replay": "replay_corpus"}
 
 
 def cmd_benchmark(args) -> int:
@@ -88,12 +88,13 @@ def main(argv=None) -> int:
 
     b = sub.add_parser("bench", help="time HOG vs CNN detectors on a live frame"); b.add_argument("--device"); b.set_defaults(fn=cmd_bench)
 
-    bm = sub.add_parser("benchmark", help="offline accuracy on external datasets: recogniser (lfw), anti-spoof (spoof), IR liveness (ir), red-team your own frames (redteam)")
+    bm = sub.add_parser("benchmark", help="offline accuracy: recogniser (lfw), anti-spoof (spoof), IR liveness (ir), red-team your own frames (redteam), labelled replay corpus (replay)")
     bms = bm.add_subparsers(dest="bench_cmd", required=True)
     for name, h in (("lfw", "impostor/genuine distances on LFW (recogniser; `-m ward.lfw`)"),
                     ("spoof", "APCER/BPCER on CelebA-Spoof (anti-spoof CNN; `-m ward.celeba_spoof`)"),
                     ("ir", "cross-spectrum PAD on CASIA-SURF/WMCA (`-m ward.ir_pad`)"),
-                    ("redteam", "digitally attack your own recorded frames (`-m ward.redteam`)")):
+                    ("redteam", "digitally attack your own recorded frames (`-m ward.redteam`)"),
+                    ("replay", "regression corpus: replay labelled recordings, check FRR/FAR (`-m ward.replay_corpus`)")):
         sp = bms.add_parser(name, help=h, add_help=False)      # options are parsed by the module itself
         sp.add_argument("rest", nargs=argparse.REMAINDER)
     bm.set_defaults(fn=cmd_benchmark)
