@@ -29,7 +29,7 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
 gi.require_version("Adw", "1")
 import cairo  # noqa: E402  (pycairo, part of python3-gi's dependencies)
-from gi.repository import Adw, Gdk, GLib, Gtk  # noqa: E402
+from gi.repository import Adw, Gdk, GLib, Gtk, Pango  # noqa: E402
 
 from . import coach as coachmod  # noqa: E402
 from .engine import pose as posemod  # noqa: E402
@@ -912,12 +912,23 @@ class LabWindow(_Shell):
             sw.append(b)
         under.append(sw)
         self.brighten = Gtk.CheckButton(label="Brighten dark frames"); self.brighten.set_active(True)
-        self.brighten.add_css_class("caption"); under.append(self.brighten)
-        self.p_light = _pill("Looking for a face"); under.append(self.p_light)
-        self.pose_lbl = Gtk.Label(xalign=0); self.pose_lbl.add_css_class("caption"); self.pose_lbl.add_css_class("fu-dim"); self.pose_lbl.add_css_class("numeric")
-        self.pose_lbl.set_hexpand(True); under.append(self.pose_lbl)
-        self.fps_lbl = Gtk.Label(xalign=1); self.fps_lbl.add_css_class("caption"); self.fps_lbl.add_css_class("fu-dim"); self.fps_lbl.add_css_class("numeric"); under.append(self.fps_lbl)
+        self.brighten.add_css_class("caption"); self.brighten.set_hexpand(True); under.append(self.brighten)
+        # Every label under the preview updates per frame; now that the worker drives _apply at camera
+        # rate, any label whose width tracks its text would resize the whole window continuously. Pin
+        # each to a constant width so the layout never moves as values change — and keep the pose on its
+        # OWN row below the controls, where it has the full preview width and need not be squeezed.
+        self.p_light = _pill("Looking for a face")
+        self.p_light.set_ellipsize(Pango.EllipsizeMode.END)
+        self.p_light.set_width_chars(18); self.p_light.set_max_width_chars(18)
+        under.append(self.p_light)
         left.append(under)
+        info = Gtk.Box(spacing=8)
+        self.pose_lbl = Gtk.Label(xalign=0); self.pose_lbl.add_css_class("caption"); self.pose_lbl.add_css_class("fu-dim"); self.pose_lbl.add_css_class("numeric")
+        self.pose_lbl.set_ellipsize(Pango.EllipsizeMode.END)      # fills the row; its MINIMUM no longer tracks the text
+        self.pose_lbl.set_hexpand(True); info.append(self.pose_lbl)
+        self.fps_lbl = Gtk.Label(xalign=1); self.fps_lbl.add_css_class("caption"); self.fps_lbl.add_css_class("fu-dim"); self.fps_lbl.add_css_class("numeric")
+        self.fps_lbl.set_width_chars(7); info.append(self.fps_lbl)   # "999 fps" — constant whether 7 or 28
+        left.append(info)
 
         # ---- session card (under the preview: it belongs to the operator, not the measurement)
         sess = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10); sess.add_css_class("fu-card")
@@ -927,7 +938,7 @@ class LabWindow(_Shell):
         self.subject.set_text("me"); self.subject.set_hexpand(True); row.append(self.subject)
         self.btn_rec = Gtk.ToggleButton(label="Record"); self.btn_rec.connect("toggled", self._on_record); row.append(self.btn_rec)
         sess.append(row)
-        self.rec_lbl = Gtk.Label(xalign=0, wrap=True); self.rec_lbl.add_css_class("caption"); self.rec_lbl.add_css_class("fu-dim")
+        self.rec_lbl = Gtk.Label(xalign=0, wrap=True); self.rec_lbl.set_max_width_chars(42); self.rec_lbl.add_css_class("caption"); self.rec_lbl.add_css_class("fu-dim")
         self.rec_lbl.set_label("Not recording. Tag who is in front of the camera, then record a few seconds per pose and lighting.")
         sess.append(self.rec_lbl)
         self.summary_grid = Gtk.Grid(column_spacing=14, row_spacing=4)
@@ -959,10 +970,12 @@ class LabWindow(_Shell):
             r.append(state); r.append(col)
             dec.append(r)
             self.dec_rows[key] = state
-        # wrap + a max width: the reason is per-frame free text (distances, voter names), so an
-        # unwrapped label would grow/shrink the window's minimum width every frame (the "needs 1185,
-        # got 1183" allocation warning). Wrapping pins its min width to the longest word.
-        self.reason_lbl = Gtk.Label(xalign=0, wrap=True); self.reason_lbl.set_max_width_chars(44)
+        # The reason is per-frame free text (distances, voter names). A single ellipsized line keeps
+        # BOTH the width (capped, well inside the 520 column) and the height (always one line) fixed, so
+        # it can't resize the window as the text changes frame to frame — worse now the worker drives
+        # _apply at camera rate. The real reason is short ("ir=0.19 · balanced: accept"); 48 chars fits.
+        self.reason_lbl = Gtk.Label(xalign=0); self.reason_lbl.set_ellipsize(Pango.EllipsizeMode.END)
+        self.reason_lbl.set_max_width_chars(48)
         self.reason_lbl.add_css_class("caption"); self.reason_lbl.add_css_class("fu-dim")
         dec.append(self.reason_lbl)
         right.append(dec)
@@ -978,11 +991,15 @@ class LabWindow(_Shell):
             name = Gtk.Label(xalign=0, label=sp.upper()); name.add_css_class("heading"); grid.attach(name, 0, 1 + i, 1, 1)
             rawbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
             rawval = Gtk.Label(xalign=0, label="–"); rawval.add_css_class("caption"); rawval.add_css_class("numeric")
+            rawval.set_ellipsize(Pango.EllipsizeMode.END); rawval.set_max_width_chars(18)   # "1.02  (gate 0.33)" — capped, stays inside the 150 slot
             rawbar = MetricBar(); rawbox.append(rawval); rawbox.append(rawbar); rawbox.set_size_request(150, -1)
             grid.attach(rawbox, 1, 1 + i, 1, 1)
-            lab = Gtk.Label(xalign=0, label="–"); lab.add_css_class("caption"); lab.set_size_request(86, -1); grid.attach(lab, 2, 1 + i, 1, 1)
+            lab = Gtk.Label(xalign=0, label="–"); lab.add_css_class("caption"); lab.set_size_request(86, -1)
+            lab.set_ellipsize(Pango.EllipsizeMode.END); lab.set_max_width_chars(11)          # model label can be long; cap so it never widens the grid
+            grid.attach(lab, 2, 1 + i, 1, 1)
             wbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
             wval = Gtk.Label(xalign=0, label="–"); wval.add_css_class("caption"); wval.add_css_class("numeric")
+            wval.set_ellipsize(Pango.EllipsizeMode.END); wval.set_max_width_chars(18)   # whitened distance is unbounded; cap so a big value can't widen the 150 slot
             wbar = MetricBar(ratio=True); wbox.append(wval); wbox.append(wbar); wbox.set_size_request(150, -1)
             grid.attach(wbox, 3, 1 + i, 1, 1)
             self.metric_rows[sp] = (rawval, rawbar, lab, wval, wbar, name)
@@ -991,7 +1008,8 @@ class LabWindow(_Shell):
         vl = Gtk.Label(xalign=0, label="Liveness"); vl.add_css_class("caption"); vl.add_css_class("fu-dim"); vrow.append(vl)
         self.votes_box = Gtk.Box(spacing=6); vrow.append(self.votes_box)
         met.append(vrow)
-        self.votes_caption = Gtk.Label(xalign=0, wrap=True); self.votes_caption.add_css_class("caption"); self.votes_caption.add_css_class("fu-dim")
+        self.votes_caption = Gtk.Label(xalign=0); self.votes_caption.set_ellipsize(Pango.EllipsizeMode.END); self.votes_caption.set_max_width_chars(48)
+        self.votes_caption.add_css_class("caption"); self.votes_caption.add_css_class("fu-dim")
         met.append(self.votes_caption)
         sep = Gtk.Box(); sep.add_css_class("fu-sep"); met.append(sep)
         self.scales = {}
