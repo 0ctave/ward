@@ -139,6 +139,58 @@ class PrimaryOpenFallback(unittest.TestCase):
                 capture._open_all({"ir": "/dev/video2", "rgb": "/dev/video0"})
 
 
+class BusyRetry(unittest.TestCase):
+    """Roadmap R3: a busy V4L2 node is retried briefly before giving up — the common cause of a failed
+    open is the previous attempt (or a preview) still releasing the device. Guards the retry count and
+    spacing so a refactor can't silently drop them back to a single try (every miss → the password)."""
+
+    def _patches(self, opens_after, sleeps):
+        from unittest.mock import patch
+        calls = {"n": 0}
+
+        def make_vcap(idx, backend):
+            calls["n"] += 1
+            c = mock.Mock()
+            c.isOpened.return_value = calls["n"] > opens_after   # "opens" only after `opens_after` tries
+            return c
+
+        return calls, [
+            patch.object(capture.cv2, "VideoCapture", side_effect=make_vcap),
+            patch("ward.engine.libcamera_capture.is_libcamera_device", return_value=False),
+            patch.object(capture.os.path, "exists", return_value=True),
+            patch.object(capture, "is_physical", return_value=True),
+            patch.object(capture.time, "sleep", side_effect=lambda s: sleeps.append(s)),
+        ]
+
+    def test_busy_then_opens_on_retry(self):
+        sleeps = []
+        calls, ps = self._patches(opens_after=2, sleeps=sleeps)   # fails twice, opens on the 3rd try
+        for p in ps:
+            p.start()
+        try:
+            cap = capture._open_one("ir", "/dev/video2", retries=2, retry_ms=150)
+        finally:
+            for p in ps:
+                p.stop()
+        self.assertIsNotNone(cap)
+        self.assertEqual(calls["n"], 3)                 # two retries after the first miss
+        self.assertEqual(sleeps, [0.15, 0.15])          # 150 ms apart, exactly as configured
+
+    def test_still_busy_raises_after_the_retries(self):
+        sleeps = []
+        calls, ps = self._patches(opens_after=99, sleeps=sleeps)  # never opens
+        for p in ps:
+            p.start()
+        try:
+            with self.assertRaises(capture.CaptureError):
+                capture._open_one("ir", "/dev/video2", retries=2, retry_ms=150)
+        finally:
+            for p in ps:
+                p.stop()
+        self.assertEqual(calls["n"], 3)                 # 1 + 2 retries, then it gives up
+        self.assertEqual(len(sleeps), 2)                # slept between attempts, not after the last
+
+
 class CrossSpectrumSimultaneity(unittest.TestCase):
     """Because the auth loop now reads unpaired (pair_drop=False), the IR and RGB 'latest' frames can
     be far apart in time on a shared-USB module. cross_spectrum compares the two face boxes
