@@ -111,6 +111,38 @@ To use it, set the camera to a `libcamera:<id>` device id in `/etc/ward/config.t
 the preview is blank or the colours look swapped, please open an issue with your camera model; the
 pixel-format handling is the most likely thing to need a per-device tweak.
 
+## Reliability corpus (replay regression)
+
+Ward can replay recorded camera frames through the full engine instead of a live camera, so you can
+build a **regression corpus** — day, night, glasses, a phone/print spoof, a stranger — and re-check
+reliability after any change, with no camera and no flakiness.
+
+```bash
+# 1. record a few seconds per condition (one directory each):
+sudo ward lab --record-frames ~/ward-corpus/night      # then sit in the dark; Ctrl-C when done
+sudo ward lab --record-frames ~/ward-corpus/glasses    # with glasses on, normal light
+sudo ward lab --record-frames ~/ward-corpus/print      # hold a printed photo of your face to the camera
+#    …repeat for day, stranger (a friend), etc.
+
+# 2. label each recording — drop an expect.json next to its index.json:
+echo '{"expect":"accept","label":"night"}'  > ~/ward-corpus/night/expect.json
+echo '{"expect":"accept","label":"glasses"}'> ~/ward-corpus/glasses/expect.json
+echo '{"expect":"reject","label":"print"}'  > ~/ward-corpus/print/expect.json
+
+# 3. score the whole corpus against your enrolled models:
+ward benchmark replay ~/ward-corpus --user "$USER"
+```
+
+`expect` is `accept` (a genuine unlock that must succeed) or `reject` (a stranger/spoof that must
+fail); optional `label` groups the row, `user` overrides the default, `note` is free text. The report
+prints a per-recording ✔/✘ line plus **FRR** (genuine recordings rejected) and **FAR** (spoof/stranger
+recordings accepted); the command exits non-zero if any recording disagrees with its label, so you can
+wire it into a pre-commit hook or your own CI. `--json` emits the raw numbers.
+
+**Privacy:** recorded frames are your face — keep the corpus directory local. Names ending in `corpus/`
+are git-ignored by default; never commit a corpus to a shared repo. (The project's own CI runs this
+harness only on synthetic, faceless frames.)
+
 ## Command reference
 
 `*` = root needed for the action but not for `status`.
