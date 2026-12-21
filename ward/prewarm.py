@@ -23,9 +23,16 @@ from __future__ import annotations
 
 import subprocess
 import threading
+import time
 
 IDLE_S = 20.0            # release the cameras this long after a lock with no attempt (calls/browser get them back)
 OPEN_TIMEOUT_S = 4.0     # bound the pre-open so a wedged driver can never hold camera_lock forever
+
+
+def _log(msg: str) -> None:
+    """One line to the daemon's stdout → the journal. Pre-warm had no visibility at all, so a lock
+    that failed to pre-open looked identical to one that worked; these lines make it diagnosable."""
+    print(f"wardd: {msg}", flush=True)
 
 
 def open_cameras(cfg: dict, timeout: float = OPEN_TIMEOUT_S):
@@ -92,16 +99,21 @@ class Prewarm:
                 self._rearm_timer()
                 return
         if not self._camera_lock.acquire(blocking=False):
+            _log("prewarm: lock, but an attempt holds the camera — leaving it to the attempt")
             return                           # an attempt holds the camera: leave it to them
         try:
+            t0 = time.monotonic()
             try:
                 cap = self._opener(self._cfgmod.load())
-            except Exception:
+            except Exception as e:
                 cap = None                   # driver busy / no camera / timeout: stay cold, the attempt opens its own
+                _log(f"prewarm: lock, but pre-open failed ({e}) — the attempt will open its own cameras")
             if cap is not None:
                 with self._lock:
                     self._cap = cap          # stored while still holding camera_lock
                     self._rearm_timer()
+                _log(f"prewarm: cameras warm in {int((time.monotonic() - t0) * 1000)} ms "
+                     f"(held up to {int(self._idle_s)} s for the unlock)")
         finally:
             self._camera_lock.release()
 
@@ -111,6 +123,8 @@ class Prewarm:
         with self._lock:
             cap, self._cap = self._cap, None
             self._cancel_timer()
+            if cap is not None:
+                _log("prewarm: unlock reused the pre-opened cameras (camera-open cost skipped)")
             return cap
 
     def release(self) -> None:
@@ -122,6 +136,7 @@ class Prewarm:
                 cap, self._cap = self._cap, None
                 self._cancel_timer()
             if cap is not None:
+                _log("prewarm: released the pre-opened cameras (unlock, suspend, or idle timeout)")
                 _close(cap)
 
     # -- timer helpers, called under self._lock --------------------------------------------------
@@ -185,14 +200,16 @@ def watch(prewarm: Prewarm, lines=None) -> None:
         if lines is None:
             proc = subprocess.Popen(_MONITOR_CMD, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
             lines = proc.stdout
+            _log("prewarm: watching logind for screen lock/unlock (gdbus, system bus)")
         for line in lines:
             action = classify(line)
             if action == "arm":
                 prewarm.arm()
             elif action == "release":
                 prewarm.release()
-    except Exception:
-        pass
+        _log("prewarm: logind monitor stream ended — pre-warm is off until the daemon restarts")
+    except Exception as e:
+        _log(f"prewarm: logind watch stopped ({e}) — pre-warm is off until the daemon restarts")
     finally:
         if owns_proc and proc is not None:
             try:
