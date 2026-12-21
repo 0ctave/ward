@@ -1023,6 +1023,7 @@ class LabWindow(_Shell):
         self.win.connect("realize", lambda *_: self._read_theme())
         self._last_sample = None
         self._summary_t = 0.0
+        self._last_vote_key = None          # rebuild the vote pills only when the votes change
         self._n_rec = 0
         devs = getattr(self.ev, "devices", None) or {}
         if devs and "rgb" not in devs:                     # single-camera machine: no RGB view to switch to
@@ -1176,18 +1177,20 @@ class LabWindow(_Shell):
                         wval.set_label("–" if w is None else f"{w:.2f}"); wbar.set(None)
                     else:
                         wval.set_label(f"{w:.2f} / {thr:.2f}"); wbar.set(w / thr)
-                # votes
-                child = self.votes_box.get_first_child()
-                while child is not None:
-                    nxt = child.get_next_sibling(); self.votes_box.remove(child); child = nxt
-                caps = []
-                for voter, res, reason in s.votes:
-                    cls = {"PASS": "ok", "FAIL": "bad"}.get(res, "")
-                    self.votes_box.append(_pill(f"{voter} {res.lower()}", cls))
-                    if reason:
-                        caps.append(f"{voter}: {reason}")
-                if not s.votes:
-                    self.votes_box.append(_pill("no face"))
+                # votes — rebuild the pills ONLY when they change. Destroying and recreating them
+                # every frame flickered ("flaky") and added needless UI-thread churn each frame.
+                vote_key = tuple((v, r) for v, r, _ in s.votes)
+                caps = [f"{v}: {reason}" for v, r, reason in s.votes if reason]
+                if vote_key != self._last_vote_key:
+                    self._last_vote_key = vote_key
+                    child = self.votes_box.get_first_child()
+                    while child is not None:
+                        nxt = child.get_next_sibling(); self.votes_box.remove(child); child = nxt
+                    for voter, res, reason in s.votes:
+                        cls = {"PASS": "ok", "FAIL": "bad"}.get(res, "")
+                        self.votes_box.append(_pill(f"{voter} {res.lower()}", cls))
+                    if not s.votes:
+                        self.votes_box.append(_pill("no face"))
                 self.votes_caption.set_label("  ·  ".join(caps))
                 light_txt = {"ok": "Face well lit", "dim": "Face a little dim", "bright": "Face a little bright",
                              "dark": "Face too dark", "blown": "Face overexposed"}.get(light, "Looking for a face" if not any(s.faces.values()) else "Face found")
