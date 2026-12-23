@@ -160,6 +160,29 @@ class XU:
         self._query(unit, selector, UVC_SET_CUR, value)
 
 
+def command_device(device: str) -> list[str]:
+    """Candidate /dev/video nodes for UVCIOC_CTRL_QUERY, starting with `device`.
+
+    On multi-interface UVC modules the extension units can be attached to a different video node
+    than the IR stream (e.g. the RGB node); try the same physical module first, then any others."""
+    out = [device]
+    try:
+        from .. import cameras
+        cams = cameras.list_cameras()
+        me = next((c for c in cams if c.path == device), None)
+        if me is not None:
+            out += [c.path for c in cams if c.module == me.module and c.path not in out]
+        out += [c.path for c in cams if c.path not in out]
+    except Exception:
+        pass
+    try:
+        import glob
+        out += [p for p in sorted(glob.glob("/dev/video*"), key=lambda p: int(p[10:] or 0)) if p not in out]
+    except Exception:
+        pass
+    return out
+
+
 class Emitter:
     def __init__(self, device: str, instructions: list[Instruction] | None = None, xu: XU | None = None):
         self.device = device
@@ -173,7 +196,7 @@ class Emitter:
             return
         try:
             if self.xu is None:
-                self.xu = XU(device)
+                self.xu = self._open_xu()
             for ins in self.instructions:
                 n = len(ins.on)
                 off = getattr(ins, "off", b"")            # a probed instruction knows its OFF bytes
@@ -196,6 +219,21 @@ class Emitter:
             self.available = True
         except OSError as e:
             self.error = str(e)
+
+    def _open_xu(self) -> XU:
+        last: OSError | None = None
+        for dev in command_device(self.device):
+            xu = None
+            try:
+                xu = XU(dev)
+                for ins in self.instructions:
+                    xu.get(ins.unit, ins.selector, len(ins.on))
+                return xu
+            except OSError as e:
+                if xu is not None:
+                    xu.close()
+                last = e
+        raise last or OSError("no UVC extension unit reachable")
 
     def on(self) -> bool:
         return self._apply({(i.unit, i.selector): i.on for i in self.instructions})
@@ -381,7 +419,40 @@ def probe(device: str, read_face, say=None, units=PROBE_UNITS, selectors=PROBE_S
     and watch the FACE brightness (`read_face()` → face crop or None). The control whose minimum
     darkens the face by the largest step is the emitter; its current value is ON and its
     minimum OFF. Every control is restored. Returns (instruction or None, [(unit, sel, delta_ms, latency)])."""
-    xu = XU(device)
+    xu = None
+    last: OSError | None = None
+    for cand in command_device(device):
+        cx = None
+        try:
+            cx = XU(cand)
+            reachable = False
+            for unit in units:
+                for sel in selectors:
+                    try:
+                        cx.get(unit, sel, 2, UVC_GET_CUR)
+                        reachable = True
+                    except OSError as e:
+                        last = e
+                        try:
+                            cx.get(unit, sel, 1, UVC_GET_CUR)
+                            reachable = True
+                        except OSError as e2:
+                            last = e2
+                    if reachable:
+                        break
+                if reachable:
+                    break
+            if reachable:
+                xu = cx
+                break
+        except OSError as e:
+            last = e
+        if cx is not None and cx is not xu:
+            cx.close()
+    if xu is None:
+        if say:
+            say(f"no UVC extension-unit control reachable on any video node (last error: {last})")
+        return None, []
     results = []
     best = None
     try:

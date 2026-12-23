@@ -186,7 +186,15 @@ def emitter_configure(cam) -> None:
 
 
 def cmd_emitter(args) -> int:
-    ir = [c for c in cameras.list_cameras() if c.is_ir]
+    cams = cameras.list_cameras()
+    ir = [c for c in cams if c.is_ir]
+    if not ir:
+        # Honour an explicitly configured IR camera even when the heuristic missed it
+        # (cameras.ir + cameras.force_roles).
+        cfg = cfgmod.load()
+        paths, _ = cfgmod.camera_paths(cfg)
+        if paths.get("ir"):
+            ir = [c for c in cams if c.path == paths["ir"]]
     if not ir:
         ui.fail("no IR camera on this machine"); return 1
     cam = ir[0]

@@ -45,14 +45,14 @@ Detected at setup and at every attempt (cheap V4L2 ioctls). The engine adapts; n
 | **B: IR only** | GREY stream | IR | shadow, motion |
 | **C: RGB only** | colour stream | RGB (needs ambient light) | CNN, motion |
 
-IR detection rule: a capture node whose format set is a subset of `{GREY, Y8, Y10, Y12, Y16}`. Emitter presence is not detectable a priori; §7.3 measures it.
+IR detection rule: a capture node whose format set is a subset of `{GREY, Y8, Y10, Y12, Y16}`, or the GREY-bearing node of a multi-camera module whose other node is colour-only (e.g. ASUS/Sonix `3277:0033`, where the IR interface advertises `GREY+MJPG`). Emitter presence is not detectable a priori; §7.3 measures it.
 
 **Identification.** `/dev/videoN` numbers are assigned in enumeration order and change whenever the module re-enumerates (observed: RGB 0 → 1, IR 2 → 4 after a reconnect). The config therefore stores a **stable identity** — `usb:<vendor>:<product>:<interface>` read from sysfs (one physical module exposes its RGB and IR sensors as different USB interfaces, here `00` and `02`) — and every command resolves it to today's path at start (`cameras.resolve`). The pixel format is the role check: an id that resolves to a colour stream is refused as the IR camera. Legacy `/dev` specs are honoured while they exist and self-heal to the same-role camera with a warning; `auto` picks by role.
 
 Generality rules (`cameras.py`, all unit-tested on synthetic device lists):
 - **USB:** `usb:<vid>:<pid>:<iface>`, plus `:<serial>` when the device reports a real one (identical webcams are told apart by serial; devices with generic serials such as `01.00.00` by `@<port>`, which setup appends only when a twin is connected).
 - **PCI / platform sensors** (MIPI cameras): `pci:<address>:<node name>` / `platform:<name>:<node name>` from sysfs.
-- **IR role:** greyscale-only formats (GREY/Y8/Y10/Y12/Y16), or a greyscale format without MJPG, or a device name containing IR/infrared/depth. Modules that stream IR as YUYV: `cameras.force_roles = true` trusts the configured assignment.
+- **IR role:** greyscale-only formats (GREY/Y8/Y10/Y12/Y16), or a greyscale format without MJPG, or a device name containing IR/infrared/depth. A multi-camera module whose other interface is colour-only also marks its uniquely GREY-bearing node as IR even if that node advertises MJPG. Modules that stream IR as YUYV: `cameras.force_roles = true` trusts the configured assignment.
 - **Pair selection:** the RGB sensor on the *same physical module* as the IR sensor beats an external webcam of higher resolution.
 - **Unusable nodes** are reported, not hidden: no permission (`video` group — `install.sh` now offers to add you to it), and PCI/platform sensors that expose no V4L2 capture format (IPU6/rkisp behind a media controller — need libcamera/PipeWire; an **experimental** libcamera backend now handles these, §6.2a). Metadata nodes are filtered silently.
 - **Capture:** MJPG is requested on colour cameras (YUYV falls to 5–10 fps above VGA on USB 2); any resolution and aspect ratio is accepted downstream.
@@ -389,7 +389,7 @@ Silent-Face-Anti-Spoofing (Minivision MiniFASNetV2, Apache-2.0; ONNX export by y
 
 **Finding the control by measurement (`ward emitter probe`).** linux-enable-ir-emitter's search assumes the LEDs are off until configured and asks the user to watch for a flash in a dark room. On modules whose LEDs are on by default (the reference laptop: the tool refuses with "already working") it stores nothing, so nothing can be toggled. The probe instead alternates every small extension-unit control between its minimum and its current value every four frames — faster than the firmware auto-exposure can follow — and watches the *face* brightness; the control whose minimum darkens the face by ≥ 12 levels is the LED. Reference module: unit 5 selector 2, range 0–100, default 25 = on, 0 = off, face 154 → 107 while the background moves 54 → 47; values above 25 change nothing. Result stored in config `[emitter]`, used by `Emitter` ahead of the tool's files; `toggle-bench` then measured 100–133 ms to full brightness (3–4 frames), and the shadow test settles ⌈latency/33 ms⌉+1 frames per state. In a lit room the LED adds only a few levels to the face, so the voter ABSTAINs honestly by day and decides in dim light — which is when it matters.
 
-**Earlier reading, corrected.** The handout said the emitter was "not configured" because the IR *frame* mean was dim (≈ 35). With a working emitter the room is black and only the face is lit — a dim frame mean is the signature of success. `doctor` now meters the detected face and reports "lit face on a dark background". **On the reference laptop the tool's search found no working instruction** (every entry is `idle`/`disable`) — `doctor` now says so instead of "a device is configured", and the toggle bench refuses until `emitter configure` succeeds. That single fact explains the dim IR frames noted since 2026-08-31.
+**Earlier reading, corrected.** The handout said the emitter was "not configured" because the IR *frame* mean was dim (≈ 35). With a working emitter the room is black and only the face is lit — a dim frame mean is the signature of success. `doctor` now meters the detected face and reports "lit face on a dark background". **On the reference laptop the tool's search found no working instruction** (every entry is `idle`/`disable`) — `doctor` now says so instead of "a device is configured", and the toggle bench refuses until `emitter configure` succeeds. That single fact explains the dim IR frames noted since 2026-08-31. **Multi-interface modules:** XU queries now try the IR node first, then sibling nodes of the same physical module (then any remaining video node); `probe`/`toggle-bench` also fall back to the configured `cameras.ir` when the heuristic did not classify it. If no node answers, the probe reports the last errno instead of `0 tried`. Some modules (e.g. ASUS/Sonix `3277:0033`) expose no XU at all and return `ENOTTY`; their emitter stays un-switchable and `shadow`/`active_ir` remain unavailable by design.
 
 ### 7.4 Non-rigid motion (any profile) — reuses tracked landmarks, ~1 ms
 Over the window, take the 68-point landmarks of the first and last good frames (and mid-window pairs). Fit a homography `H` (RANSAC) to the point correspondences and measure the residual: a flat object's landmarks are explained by `H` almost exactly; a real head's are not (nose vs ears parallax, jaw/mouth deformation).
@@ -531,6 +531,14 @@ the angles between cells without the user holding them.
 
 The scripted eight-pose text flow of v0.2, used when no window can be opened (headless, no
 display for root). Models carry no pose and get no interpolation.
+
+Each pose samples for at least 1.2 s and up to 4 s, stopping early once every configured
+spectrum has enough usable candidates; dark frames are skipped as usual (alternating dark/lit
+or motion-gated IR streams need the longer window). Only the dark threshold gates a frame on
+this path — not the Laplacian-variance sharpness floor, which is tuned for high-contrast colour
+frames and rejects valid dim IR frames. Detection and embedding use the same
+`brightness.normalise` / `brightness.embed_rgb` pipeline as authentication, so enrollment and
+live attempts do not see a train/serve skew.
 
 ### 8.4 Common to both
 

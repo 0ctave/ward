@@ -6,12 +6,14 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import cv2
 import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
+from ward import cameras
 from ward.engine import emitter
 from ward.engine.capture import Frame
 
@@ -97,6 +99,20 @@ class Switching(unittest.TestCase):
     def test_no_instruction_means_unavailable(self):
         em = emitter.Emitter("/dev/videoX", [], xu=FakeXU({}))
         self.assertFalse(em.available); self.assertIn("no working", em.error)
+
+
+class NodeDiscoveryTests(unittest.TestCase):
+    def test_command_device_prefers_same_module_siblings(self):
+        def cam(path, iface, bus="1-2", vid="3277", pid="0033"):
+            return cameras.Camera(path, "USB2.0 FHD UVC WebCam", {"MJPG": [(640, 360)]},
+                                  vid, pid, "", iface, bus)
+        ir = cam("/dev/video2", "02")
+        rgb = cam("/dev/video0", "00")                 # same physical module as ir
+        other = cam("/dev/video4", "00", bus="1-4", vid="046d", pid="085e")
+        with mock.patch("ward.cameras.list_cameras", return_value=[other, rgb, ir]), \
+                mock.patch("glob.glob", return_value=[]):
+            self.assertEqual(emitter.command_device("/dev/video2"),
+                             ["/dev/video2", "/dev/video0", "/dev/video4"])
 
 
 class Bench(unittest.TestCase):

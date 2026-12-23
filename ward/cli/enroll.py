@@ -94,11 +94,11 @@ def cmd_enroll(args) -> int:
     done = 0
     with cap:
         cap.warm_up(5)
-        if not window and len(cap.spectra) == 2 and not condition and not st.calib.get("s"):   # the window aligns during its intro
+        if not window and len(cap.spectra) == 2 and not condition and not st.calib.get("calibrated"):   # the window aligns during its intro
             ui.info("Calibrating the two cameras — look straight at the camera…")
             calib = en.calibrate(cap, models, cams)
             if calib:
-                st.calib = calib; ui.ok(f"calibration dx={calib['dx']} dy={calib['dy']} s={calib['s']}")
+                st.calib.update(calib); ui.ok(f"calibration dx={calib['dx']} dy={calib['dy']} s={calib['s']}")
             else:
                 ui.warn("calibration failed (no face in both cameras); keeping previous values")
         if not args.guided and not getattr(args, "classic", False):
@@ -119,10 +119,10 @@ def cmd_enroll(args) -> int:
                     ui.fail(f"no camera window available ({e})"); return 1
                 ui.warn(f"no camera window available ({e}); falling back to the guided text flow")
                 args.guided = True; window = False
-                if len(cap.spectra) == 2 and not condition and not st.calib.get("s"):
+                if len(cap.spectra) == 2 and not condition and not st.calib.get("calibrated"):
                     calib = en.calibrate(cap, models, cams)        # the window would have aligned in its intro
                     if calib:
-                        st.calib = calib
+                        st.calib.update(calib)
             else:
                 cap.close()
                 if res is None:
@@ -151,7 +151,8 @@ def cmd_enroll(args) -> int:
                         ui.warn(wn)
                 selfcheck(user, cfgmod.load(), n=2)
                 return 0
-        ui.info("Sit as you normally do. Each pose captures for about a second — hold still until it says done.")
+        ui.info("Sit as you normally do. Each pose captures for a few seconds — hold the pose but keep "
+                "a slight natural movement; it saves as soon as it has enough lit frames.")
         existing = {m.label for m in st.models}
         for label, instruction in poses:
             if label in existing:

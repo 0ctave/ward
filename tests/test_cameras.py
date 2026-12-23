@@ -73,6 +73,23 @@ class GeneralHardwareTests(unittest.TestCase):
         self.assertEqual(cameras.resolve(yuyv_ir.identity, "ir", [yuyv_ir])[0], "")
         self.assertEqual(cameras.resolve(yuyv_ir.identity, "ir", [yuyv_ir], force=True)[0], "/dev/video2")
 
+    def test_ir_companion_interface_with_grey_and_mjpg(self):
+        # ASUS/Sonix 3277:0033: RGB on iface 00, IR on iface 02 as GREY+MJPG, neither name has an IR hint
+        def uvc(path, name, fmts, iface):
+            return cameras.Camera(path, name, {f: [(640, 360)] for f in fmts}, "3277", "0033", "", iface, "1-2")
+        rgb = uvc("/dev/video0", "USB2.0 FHD UVC WebCam: USB2.0 F", ["MJPG", "YUYV"], "00")
+        ir = uvc("/dev/video2", "USB2.0 FHD UVC WebCam: USB2.0 I", ["GREY", "MJPG"], "02")
+        self.assertFalse(ir.is_ir)                    # heuristic alone misses GREY+MJPG
+        cameras._mark_companion_ir([rgb, ir])
+        self.assertEqual(ir.role, "ir")
+        self.assertTrue(ir.is_ir)
+        self.assertEqual(rgb.role, "rgb")
+        # a standalone colour camera that happens to expose GREY is not reclassified
+        solo = uvc("/dev/video2", "USB2.0 FHD UVC WebCam: USB2.0 I", ["GREY", "MJPG"], "02")
+        cameras._mark_companion_ir([solo])
+        self.assertFalse(solo.is_ir)
+        self.assertEqual(solo.role, "rgb")
+
     def test_pick_pair_prefers_same_module(self):
         builtin_rgb = cam("/dev/video0", ["MJPG"], "00")
         builtin_ir = cam("/dev/video2", ["GREY"], "02")

@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from . import brightness
 from .capture import Capture
 from .detect import Box, Models, fuse
 from .quality import MIN_FACE_PX, measure
@@ -38,7 +39,8 @@ def summarise_pairs(pairs: list) -> dict | None:
     if not pairs:
         return None
     s, dx, dy = zip(*pairs)
-    return {"dx": round(float(np.median(dx)), 4), "dy": round(float(np.median(dy)), 4), "s": round(float(np.median(s)), 4)}
+    return {"dx": round(float(np.median(dx)), 4), "dy": round(float(np.median(dy)), 4),
+            "s": round(float(np.median(s)), 4), "calibrated": True}
 
 
 def calibrate(cap: Capture, models: Models, cams: dict, n_pairs: int = 10, timeout: float = 4.0) -> dict | None:
@@ -59,13 +61,19 @@ def calibrate(cap: Capture, models: Models, cams: dict, n_pairs: int = 10, timeo
     return summarise_pairs(pairs)
 
 
-def capture_pose(cap: Capture, models: Models, cams: dict, seconds: float = 1.2) -> PoseResult:
+def capture_pose(cap: Capture, models: Models, cams: dict, seconds: float = 1.2,
+                 max_seconds: float = 4.0) -> PoseResult:
     res = PoseResult()
     per: dict[str, list[tuple[float, np.ndarray, Box]]] = {s: [] for s in cap.spectra}
     dark = {s: 0 for s in cap.spectra}
     small = {s: 0 for s in cap.spectra}
-    t_end = time.monotonic() + seconds
+    t0 = time.monotonic()
+    t_min = t0 + seconds
+    t_end = t0 + max(seconds, max_seconds)
+    need = BEST_FRAMES * 3          # stop early once every spectrum has enough usable candidates
     while time.monotonic() < t_end:
+        if time.monotonic() >= t_min and all(len(per[s]) >= need for s in per):
+            break
         # sync=False: sample each spectrum independently. This step embeds per spectrum and does
         # not need an IR/RGB pair, so it must not discard the slower RGB stream when the two
         # cameras share one USB bus (issue #31).
@@ -73,17 +81,23 @@ def capture_pose(cap: Capture, models: Models, cams: dict, seconds: float = 1.2)
         for s, fr in fs.items():
             res.frames += 1
             q = measure(fr.gray, models.max_height)
-            if q.reason(cams[f"{s}_dark_threshold"]):
-                if q.mean < cams[f"{s}_dark_threshold"]:
-                    dark[s] += 1
+            # Only a truly dark frame is rejected here. Do NOT use q.reason() as a gate: its
+            # sharpness check assumes a high-contrast colour frame and rejects dim/low-contrast
+            # IR frames (a Windows-Hello IR sensor easily sits below BLUR_MIN_VAR even though the
+            # face is sharp enough to detect and embed). Auth already normalises dim frames and
+            # does not reject them as blurred; enrollment must do the same.
+            if q.mean < cams[f"{s}_dark_threshold"]:
+                dark[s] += 1
                 continue
-            box = models.detect(fr.gray)
+            gray = brightness.normalise(fr.gray, q.mean)
+            box = models.detect(gray)
             if box is None:
                 continue
             if box.w < MIN_ENROLL_FACE_PX:
                 small[s] += 1
                 continue
-            per[s].append((q.score(), models.embed(fr.rgb, box), box))
+            rgb = brightness.embed_rgb(fr.rgb, fr.gray, s, q.mean)
+            per[s].append((q.score(), models.embed(rgb, box), box))
     for s, lst in per.items():
         if not lst:
             if dark[s]:

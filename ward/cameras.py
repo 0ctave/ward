@@ -49,6 +49,7 @@ class Camera:
     bus: str = ""          # USB port path ("5-1") or PCI address / platform name for non-USB
     kind: str = "usb"      # usb | pci | platform | other
     driver: str = ""
+    role_override: str = ""  # set by list_cameras() for an IR companion node on a multi-camera module
 
     @property
     def module(self) -> str:
@@ -67,12 +68,14 @@ class Camera:
 
     @property
     def role(self) -> str:
-        return "ir" if self.is_ir else "rgb"
+        return self.role_override or ("ir" if self.is_ir else "rgb")
 
     @property
     def is_ir(self) -> bool:
         """Greyscale-only stream, or a greyscale stream on a device that names itself IR/infrared.
         Modules that expose IR as YUYV need the name hint or `cameras.force_roles`."""
+        if self.role_override:
+            return self.role_override == "ir"
         if not self.formats:
             return False
         fmts = set(self.formats)
@@ -168,6 +171,25 @@ class Unusable:
     reason: str
 
 
+def _mark_companion_ir(cams: list[Camera]) -> None:
+    """Mark the IR interface of a multi-camera module that also exposes MJPG on it.
+
+    Some Windows-Hello modules expose the IR sensor as GREY+MJPG (e.g. a 640x360 secondary
+    interface next to a 1080p RGB interface) and name it something that is not in IR_NAME_HINTS.
+    If a module has several capture nodes and exactly one of them offers a GREY stream while
+    another is colour-only, that node is the IR camera even though it is not GREY-only."""
+    by_module: dict[str, list[Camera]] = {}
+    for c in cams:
+        by_module.setdefault(c.module, []).append(c)
+    for group in by_module.values():
+        if len(group) < 2:
+            continue
+        grey = [c for c in group if set(c.formats) & GREY_FORMATS]
+        colour = [c for c in group if not (set(c.formats) & GREY_FORMATS)]
+        if len(grey) == 1 and colour and not grey[0].is_ir:
+            grey[0].role_override = "ir"
+
+
 def list_cameras(include_unusable: bool = False):
     """Capture-capable video nodes (metadata nodes have no formats). With include_unusable=True
     returns (cameras, unusable) where unusable lists nodes that cannot be opened or enumerate no
@@ -198,6 +220,7 @@ def list_cameras(include_unusable: bool = False):
                 else:
                     tail = "needs libcamera/PipeWire, not supported yet"
                 bad.append(Unusable(path, name, f"{info['kind']} camera ({drv}) exposes no V4L2 capture format — IPU6/MIPI sensor; {tail}"))
+    _mark_companion_ir(cams)
     return (cams, bad) if include_unusable else cams
 
 
