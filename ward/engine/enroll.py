@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from . import brightness
 from .capture import Capture
 from .detect import Box, Models, fuse
 from .quality import MIN_FACE_PX, measure
@@ -79,17 +80,23 @@ def capture_pose(cap: Capture, models: Models, cams: dict, seconds: float = 1.2,
         for s, fr in fs.items():
             res.frames += 1
             q = measure(fr.gray, models.max_height)
-            if q.reason(cams[f"{s}_dark_threshold"]):
-                if q.mean < cams[f"{s}_dark_threshold"]:
-                    dark[s] += 1
+            # Only a truly dark frame is rejected here. Do NOT use q.reason() as a gate: its
+            # sharpness check assumes a high-contrast colour frame and rejects dim/low-contrast
+            # IR frames (a Windows-Hello IR sensor easily sits below BLUR_MIN_VAR even though the
+            # face is sharp enough to detect and embed). Auth already normalises dim frames and
+            # does not reject them as blurred; enrollment must do the same.
+            if q.mean < cams[f"{s}_dark_threshold"]:
+                dark[s] += 1
                 continue
-            box = models.detect(fr.gray)
+            gray = brightness.normalise(fr.gray, q.mean)
+            box = models.detect(gray)
             if box is None:
                 continue
             if box.w < MIN_ENROLL_FACE_PX:
                 small[s] += 1
                 continue
-            per[s].append((q.score(), models.embed(fr.rgb, box), box))
+            rgb = brightness.embed_rgb(fr.rgb, fr.gray, s, q.mean)
+            per[s].append((q.score(), models.embed(rgb, box), box))
     for s, lst in per.items():
         if not lst:
             if dark[s]:
