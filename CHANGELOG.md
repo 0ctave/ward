@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- IR camera support for ASUS Zenbook / Sonix `3277:0033` and similar multi-camera UVC modules: an IR companion interface that exposes `GREY+MJPG` next to the RGB interface is now classified as IR; `ward emitter probe`/`toggle-bench` fall back to the configured `cameras.ir` and search UVC extension units across sibling video nodes, reporting the last errno when none is reachable; text-mode enrollment keeps sampling up to 4 s until enough lit frames are collected and accepts dim IR frames after normalisation instead of rejecting them as blurred.
+
 ## 0.15.0 — 2026-12-10
 
 ### Changed
