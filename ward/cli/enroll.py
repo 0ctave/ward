@@ -151,7 +151,8 @@ def cmd_enroll(args) -> int:
                         ui.warn(wn)
                 selfcheck(user, cfgmod.load(), n=2)
                 return 0
-        ui.info("Sit as you normally do. Each pose captures for about a second — hold still until it says done.")
+        ui.info("Sit as you normally do. Each pose captures for a few seconds — hold the pose but keep "
+                "a slight natural movement; it saves as soon as it has enough lit frames.")
         existing = {m.label for m in st.models}
         for label, instruction in poses:
             if label in existing:
