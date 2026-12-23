@@ -823,7 +823,7 @@ class Engine:
         if live["motion"]:
             seq = [o for o in (ir if ir else rgb) if o.box is not None]
             if len(seq) >= 2:
-                votes.append(motion.vote(seq[0].frame.gray, seq[-1].frame.gray, seq[-1].box))
+                votes.append(motion.vote_seq([(o.frame.gray, o.box) for o in seq]))
             else:
                 from .liveness import ABSTAIN
                 votes.append(ABSTAIN(motion.NAME, "single frame"))

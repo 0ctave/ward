@@ -750,7 +750,7 @@ def guided_setup(st: Store, cap: Capture, models: Models, cams: dict, rec: dict,
 
     # per pose: all captured (quality, emb, aug) per spectrum, and the baseline face width
     caps: dict = {i: defaultdict(list) for i in range(len(poses))}
-    need_align = len(cap.spectra) == 2 and not condition and not st.calib.get("s")
+    need_align = len(cap.spectra) == 2 and not condition and not st.calib.get("calibrated")
     align_pairs: list = []
     widths: list = []
     st_data = {"phase": "intro", "cancel": False, "done": None, "i": 0, "hits": 0, "started": None,

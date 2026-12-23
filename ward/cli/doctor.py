@@ -82,9 +82,21 @@ def cmd_doctor(args) -> int:
         ui.section("IR emitter")
         from ..engine.emitter import config_instruction as emitmod_config_instruction, SHADOW_MAX_LATENCY_MS
         e = probe.emitter_status()
-        if not e["installed"]:
-            ui.warn("not installed — if the IR preview is black in a dark room, the emitter isn't firing")
-            ui.tip("sudo ward emitter install")
+        own = emitmod_config_instruction(cfg)
+        if not e["installed"] and own is not None:
+            ui.ok(f"IR LED control from `ward emitter probe` (direct UVC; helper not needed): "
+                  f"unit {own.unit} selector {own.selector} on {list(own.on)} off {list(own.off)}")
+            ms = int(cfg["liveness"].get("shadow_toggle_ms", -1))
+            if ms < 0:
+                ui.info("shadow-test liveness not yet benchmarked"); ui.tip("sudo ward emitter toggle-bench")
+            else:
+                (ui.ok if ms <= SHADOW_MAX_LATENCY_MS else ui.warn)(
+                    f"emitter toggle latency {ms} ms → shadow test "
+                    f"{'active' if ms <= SHADOW_MAX_LATENCY_MS else 'too slow, disabled'}")
+        elif not e["installed"]:
+            ui.warn("helper not installed — if the IR preview is black in a dark room, the emitter isn't firing")
+            ui.tip("sudo ward emitter probe   finds the LED control by measurement (no helper needed)")
+            ui.tip("sudo ward emitter install  optional linux-enable-ir-emitter helper")
         else:
             (ui.ok if e["enabled"] else ui.warn)("service " + ("enabled (re-applies at boot and resume)" if e["enabled"] else "NOT enabled"))
             own = emitmod_config_instruction(cfg)

@@ -159,6 +159,34 @@ class MotionTests(unittest.TestCase):
         self.assertEqual(v.result, Result.ABSTAIN, v.reason)
         self.assertIn("incoherent", v.reason)
 
+    def test_dim_low_contrast_nonrigid_still_passes(self):
+        """Dim IR frames are contrast-normalised before tracking instead of abstaining with
+        'too few trackable points'; the geometric PASS threshold is unchanged."""
+        g0 = textured()
+        h, w = g0.shape
+        ys, xs = np.mgrid[0:h, 0:w].astype(np.float32)
+        cx, cy = 310, 190
+        r = np.sqrt((xs - cx) ** 2 + (ys - cy) ** 2)
+        bump = np.exp(-(r / 60.0) ** 2)
+        k = self.box.w / 140.0
+        map_x = xs - 4.0 * k * bump - 2.0 * k
+        map_y = ys + 3.0 * k * bump - 1.5 * k
+        g1 = cv2.remap(g0, map_x, map_y, cv2.INTER_LINEAR)
+        dim = lambda g: np.clip(g.astype(np.float32) * 0.12 + 15.0, 0, 255).astype(np.uint8)
+        v = motion.vote(dim(g0), dim(g1), self.box)
+        self.assertEqual(v.result, Result.PASS, v.reason)
+
+    def test_vote_seq_planar_still_fails(self):
+        """The multi-baseline wrapper never hides a coherent planar FAIL."""
+        g0 = textured()
+        H = np.array([[1.01, 0.004, 8.0], [-0.003, 1.008, 6.0], [0.00001, 0.00002, 1.0]])
+        g1 = cv2.warpPerspective(g0, H, (g0.shape[1], g0.shape[0]))
+        v = motion.vote_seq([(g0, self.box), (g1, self.box)])
+        self.assertEqual(v.result, Result.FAIL, v.reason)
+
+    def test_vote_seq_single_frame_abstains(self):
+        self.assertEqual(motion.vote_seq([(textured(), self.box)]).result, Result.ABSTAIN)
+
 
 class ShadowTests(unittest.TestCase):
     box = Box(200, 80, 200, 200)

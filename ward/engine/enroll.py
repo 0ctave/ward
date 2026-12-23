@@ -39,7 +39,8 @@ def summarise_pairs(pairs: list) -> dict | None:
     if not pairs:
         return None
     s, dx, dy = zip(*pairs)
-    return {"dx": round(float(np.median(dx)), 4), "dy": round(float(np.median(dy)), 4), "s": round(float(np.median(s)), 4)}
+    return {"dx": round(float(np.median(dx)), 4), "dy": round(float(np.median(dy)), 4),
+            "s": round(float(np.median(s)), 4), "calibrated": True}
 
 
 def calibrate(cap: Capture, models: Models, cams: dict, n_pairs: int = 10, timeout: float = 4.0) -> dict | None:
