@@ -31,13 +31,14 @@ gi.require_version("Adw", "1")
 import cairo  # noqa: E402  (pycairo, part of python3-gi's dependencies)
 from gi.repository import Adw, Gdk, GLib, Gtk, Pango  # noqa: E402
 
-from . import coach as coachmod, guide as guidemod  # noqa: E402
-from .engine import calibration as calmod, pose as posemod  # noqa: E402
+from . import coach as coachmod, enrolview, guide as guidemod  # noqa: E402
+from .engine import calibration as calmod, pose as posemod, sweep as sweepmod  # noqa: E402
 
 KEY_ENTER, KEY_ESC, KEY_Q = "enter", "esc", "q"
 
 CSS = b"""
 .fu-surface { border-radius: 14px; }
+.fu-picture { background: alpha(currentColor, 0.08); }
 .fu-card { background: alpha(currentColor, 0.04); border-radius: 14px; padding: 20px; }
 .fu-eyebrow { font-size: 11px; font-weight: 700; letter-spacing: 0.08em; opacity: 0.55; }
 .fu-hint { font-size: 17px; font-weight: 600; line-height: 1.3; }
@@ -225,6 +226,17 @@ class CoachView(Gtk.DrawingArea):
             pass
         self.accent = (0.21, 0.52, 0.89)
         self.dark = True
+        try:                                          # follow the desktop, also when it switches while we are open
+            style = Adw.StyleManager.get_default()
+            self.dark = style.get_dark()
+            style.connect("notify::dark", self._restyled)
+        except Exception:
+            pass
+        self.sweep = None            # set_sweep: draw the tick circle instead of a pose
+        self.ring_memory = coachmod.TickRing()
+        self._ticked = None          # when the last animation step ran
+        self._badge_t = None         # when the finished mark appeared
+        self.connect("map", lambda *_: self._wake())
         self.yaw = self.pitch = 0.0                   # the DISPLAYED angle (eased toward the target)
         self._tyaw = self._tpitch = 0.0              # the target angle the next pose asks for
         self.cue = "centre"
@@ -247,12 +259,61 @@ class CoachView(Gtk.DrawingArea):
     def _now(self) -> float:
         return time.monotonic() - self._t0
 
+    def _restyled(self, style, _p) -> None:
+        self.dark = style.get_dark(); self.queue_draw()
+
+    def _wake(self) -> None:
+        """(Re)start the animation timer; it stops by itself when nothing moves or nobody can see it."""
+        self._idle = 0
+        if not self.reduce_motion and self._anim is None and (self.sweep or self.ring):
+            self._ticked = None
+            self._anim = GLib.timeout_add(1000 // 60, self._tick)
+
+    def set_sweep(self, nose=(0.0, 0.0), ticks=(), before=None, demo: bool = False, badge: str = "", **look) -> None:
+        """Draw `coach.draw_sweep`. `nose` is where the head points in ring space, eased here; `ticks` and
+        `before` as in the snapshot; `demo` turns the head round by itself (the intro); the rest of `look`
+        goes to the drawing as it is."""
+        if badge != (self.sweep or {}).get("badge", ""):
+            self._badge_t = self._now() if badge else None
+        first = self.sweep is None
+        self.sweep = dict(look, badge=badge, demo=demo, ticks=list(ticks) or [0.0] * coachmod.TICKS, before=before)
+        self._tyaw, self._tpitch = nose[0] * coachmod.MAX_YAW, nose[1] * coachmod.MAX_PITCH     # the same easing as a pose
+        if self.reduce_motion or (first and badge):      # a finished card opens finished, it does not fill up again
+            self.ring_memory.step(0.0, self.sweep["ticks"], before, still=True)
+        if self.reduce_motion:
+            self.yaw, self.pitch = self._tyaw, self._tpitch
+            self.queue_draw()
+            return
+        self._wake()
+        self.queue_draw()
+
+    def _sweep_moves(self, now: float) -> bool:
+        """One animation step of the circle; True while something on it still moves by itself."""
+        s, dt = self.sweep, 0.0 if self._ticked is None else min(0.1, now - self._ticked)
+        self._ticked = now
+        moving = self.ring_memory.step(dt, s["ticks"], s["before"])
+        return moving or s["demo"] or s.get("busy") or not s["badge"] and "state" in s \
+            or (self._badge_t is not None and now - self._badge_t < 0.5)
+
+    def _draw_sweep(self, cr, W, H) -> None:
+        now, s = self._now(), {k: v for k, v in self.sweep.items() if k not in ("ticks", "before", "demo")}
+        nose = (self.yaw / coachmod.MAX_YAW, self.pitch / coachmod.MAX_PITCH)
+        blink = 0.0
+        if not s["badge"] and now % 4.5 < 0.16:
+            blink = math.sin(now % 4.5 / 0.16 * math.pi)
+        if self.sweep["demo"] and not self.reduce_motion:     # round in eight seconds, easing out of the centre first
+            a, r = now * 2 * math.pi / 8 + math.pi, min(1.0, now / 1.5) * 0.9
+            nose = (math.cos(a) * r, -math.sin(a) * r)
+        coachmod.draw_sweep(cr, W, H, ring=self.ring_memory, nose=nose, accent=self.accent, dark=self.dark, t=now, blink=blink,
+                            badge_age=None if self._badge_t is None else now - self._badge_t, reduce_motion=self.reduce_motion, **s)
+
     def set_pose(self, yaw, pitch, cue="centre", progress: float = 0.0, ok: bool = False, ring=None,
                  lean_scale=None, state: str | None = None) -> None:
         # the head springs toward the live head estimate (dead-banded against ±2° jitter so it's steady
         # when still, snappy on real moves); cue/progress/ok/ring are immediate. lean_scale (the live
         # face-width ratio) is low-passed so the depth head doesn't flicker.
         now = self._now()
+        self.sweep = None
         if ring is not None:                          # a newly-covered segment → a pop + a happy bob
             done = ring.get("done") or []
             for i, d in enumerate(done):
@@ -287,6 +348,9 @@ class CoachView(Gtk.DrawingArea):
         # lag without wobble (the balance that tested well before the frame-clock/spring detour). Stops the
         # timer when the coach is fully static (perf), resumes on the next set_pose.
         now = self._now()
+        if not self.get_mapped() and self.get_root() is not None:      # on a page nobody sees: "map" wakes it again
+            self._anim = None
+            return False
         moving = False
         for a, t in (("yaw", "_tyaw"), ("pitch", "_tpitch")):
             cur, tgt = getattr(self, a), getattr(self, t)
@@ -296,12 +360,14 @@ class CoachView(Gtk.DrawingArea):
             if mag >= 0.05:
                 setattr(self, a, tgt if mag < 0.1 else cur + d * min(1.0, factor * self.ease))
                 moving = moving or mag > 0.25
-        dz = float(self.ring is None) - self._zoom
+        if self.sweep is not None:
+            moving = self._sweep_moves(now) or moving
+        dz = 0.0 if self.sweep is not None else float(self.ring is None) - self._zoom
         if dz:
             self._zoom = float(self.ring is None) if abs(dz) < 0.004 else self._zoom + dz * 0.12
             moving = True
         self._pops = [(i, ts) for (i, ts) in self._pops if now - ts < 0.6]
-        live = (self.ring is not None) or self.ok or (0.0 < self.progress < 1.0)   # pulse/throb layers animate
+        live = self.sweep is None and ((self.ring is not None) or self.ok or (0.0 < self.progress < 1.0))   # pulse/throb layers animate
         if moving or self._pops or live:
             self._idle = 0
             self.queue_draw(); return True
@@ -316,6 +382,9 @@ class CoachView(Gtk.DrawingArea):
             GLib.source_remove(self._anim); self._anim = None
 
     def _draw(self, area, cr, W, H):
+        if self.sweep is not None:
+            self._draw_sweep(cr, W, H)
+            return
         coachmod.draw(cr, W, H, **self.look(min(W, H)))
 
     def look(self, size: float) -> dict:
@@ -1180,84 +1249,169 @@ class LabWindow(_Shell):
 
 # -------------------------------------------------------------- calibration ----
 class CalibrateWindow(_Shell):
-    """Preview-centric calibration: the camera view fills the window with the movement cue drawn
-    ON it (a big arrow / target / rings, minimal text); a slim strip underneath holds the pass
-    dots, a short label, the progress and a status pill. Intro and a done summary bookend it."""
+    """Enrolment and calibration, start to finish: what will happen and whether the camera sees you, the
+    circle, then the finished card. `enrolview` decides the words, rows and buttons; `coach` draws the
+    shield. The manager app shows `body` in its own page, sets `app` and `push_key`, and feeds the same
+    snapshots; it also drives `stage` and `result` once the capture process has ended."""
 
     CUE_WORD = {"centre": "Look at the centre", "up": "Look up", "down": "Look down", "away": "Lean back",
                 "closer": "Lean in", "tilt": "Tilt your head", "left": "Turn left",
                 "right": "Turn right",
                 "upleft": "Up and left", "upright": "Up and right",
                 "downleft": "Down and left", "downright": "Down and right"}
+    WIDE, EARNED_S = 600, 1.4
+    TRAVEL, SMOOTH = 1.22, 0.46         # the user's pick in the ring lab: "travel 122%, smoothing 78"
 
     def __init__(self, title: str = "ward", width: int = 640, height: int = 360, sgn: float = 1.0):
-        super().__init__(title, "Calibration", 760, 720)
-        pw = 700; ph = int(pw * height / width)
-        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
-        for side in ("top", "bottom", "start", "end"):
-            getattr(outer, f"set_margin_{side}")(20)
+        super().__init__(title, "Face registration", 760, 780)
+        self.win.set_resizable(True)
+        V = Gtk.Orientation.VERTICAL
+        self.app = False                     # inside the manager app: it can run the unlock test
+        self.stage, self.result = "card", None         # enrolview.done_view: how far the finished card has got
+        self.kind = "sweep"
+        chip = (160, round(160 * height / width))
+        outer = Gtk.Box(orientation=V); outer.set_vexpand(True)
         self.root.append(outer)
+        self.body = outer                   # the manager app re-parents this into its own window
+        self.view = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE, vexpand=True)
+        outer.append(self.view)
 
-        # the coach demonstrates each pose (big); the live camera is a small chip top-right so the
-        # user still sees themselves. Guidance lives on the coach, not drawn over the user's face.
-        self.coach = CoachView(pw, ph)
-        self.coach.set_hexpand(True)
-        self.preview = Preview(max(120, int(pw * 0.28)), max(72, int(ph * 0.28)))
-        self.preview.plain = True            # a clean self-view chip; the coach carries all guidance
-        self.preview.set_halign(Gtk.Align.END); self.preview.set_valign(Gtk.Align.START)
-        self.preview.set_margin_top(12); self.preview.set_margin_end(12)
-        self.overlay = Gtk.Overlay(); self.overlay.set_child(self.coach)
-        self.overlay.add_overlay(self.preview)
-        self.word = Gtk.Label(); self.word.add_css_class("fu-cue-word")
-        self.word.set_halign(Gtk.Align.CENTER); self.word.set_valign(Gtk.Align.START); self.word.set_margin_top(14)
-        # the intro is a multi-line card; wrap it (harmless in the run phase — the short cue words don't wrap)
-        self.word.set_wrap(True); self.word.set_justify(Gtk.Justification.CENTER); self.word.set_max_width_chars(42)
-        self.overlay.add_overlay(self.word)
-        self.pill_over = _pill(""); self.pill_over.set_halign(Gtk.Align.CENTER); self.pill_over.set_valign(Gtk.Align.END); self.pill_over.set_margin_bottom(14)
-        self.overlay.add_overlay(self.pill_over)
-        outer.append(self.overlay)
+        # -- before: the moves, and a small picture that says whether the camera sees you
+        page = self._page("intro")
+        self.hero = CoachView(150, 150); self.hero.set_halign(Gtk.Align.CENTER)
+        self._name(self.hero, "The shield turns its head in a circle, as you will")
+        page.append(self.hero)
+        self.moves = Gtk.Box(orientation=V); page.append(self.moves)
+        self._moves = None
+        card = Gtk.Box(spacing=18); card.add_css_class("card")
+        self.mirror = self._chip(card, chip)
+        col = Gtk.Box(orientation=V, spacing=6, valign=Gtk.Align.CENTER, hexpand=True)
+        col.set_margin_top(12); col.set_margin_bottom(12)
+        self.check_title = self._label("", "heading"); self.check_text = self._label("", "dim-label")
+        col.append(self.check_title); col.append(self.check_text); card.append(col)
+        self.check_icon = Gtk.Image(valign=Gtk.Align.CENTER); self.check_icon.set_margin_end(18); card.append(self.check_icon)
+        self.check_wait = Gtk.Spinner(valign=Gtk.Align.CENTER); self.check_wait.set_margin_end(18); card.append(self.check_wait)
+        page.append(card)
+        self.note = self._label("", "dim-label", centre=True); page.append(self.note)
+        self._check = enrolview.Steady()
 
-        self.dots = Gtk.Box(spacing=9); self.dots.set_halign(Gtk.Align.CENTER)
-        self._dot_widgets = []
-        outer.append(self.dots)
-        self.count = Gtk.Label(); self.count.add_css_class("caption"); self.count.set_halign(Gtk.Align.CENTER)
-        outer.append(self.count)
-        self.bar = Gtk.ProgressBar(); self.bar.add_css_class("fu-progress")
-        outer.append(self.bar)
-        self.summary = Gtk.Label(xalign=0.5, wrap=True); self.summary.add_css_class("caption"); self.summary.set_visible(False)
-        outer.append(self.summary)
+        # -- during: the picture and the instruction side by side (never on top of each other), then the circle
+        page = Gtk.Box(orientation=V, spacing=12)
+        for side in ("top", "bottom", "start", "end"):
+            getattr(page, f"set_margin_{side}")(24 if side in ("start", "end") else 18)
+        card = Gtk.Box(spacing=18); card.add_css_class("card")
+        self.preview = self._chip(card, chip)
+        col = Gtk.Box(orientation=V, spacing=6, valign=Gtk.Align.CENTER, hexpand=True)
+        for side in ("top", "bottom", "end"):
+            getattr(col, f"set_margin_{side}")(12)
+        col.set_size_request(-1, 106)                 # room for two lines of each: the circle must not jump with the words
+        self.step = self._label("", "caption", "dim-label"); self.word = self._label("", "title-2")
+        line = Gtk.Box(spacing=6)
+        self.hint_icon = Gtk.Image(visible=False); line.append(self.hint_icon)
+        self.hint = self._label("", "caption"); line.append(self.hint)
+        for w in (self.step, self.word, line):
+            col.append(w)
+        card.append(col); page.append(card)
+        self.coach = CoachView(240, 240); self.coach.set_hexpand(True); self.coach.set_vexpand(True)
+        page.append(self.coach)
+        self.bar = Gtk.ProgressBar(); self.bar.add_css_class("fu-progress"); self._name(self.bar, "Progress")
+        page.append(self.bar)
+        self.view.add_named(self._clamp(page), "scan")
 
-        spacer = Gtk.Box(); spacer.set_vexpand(True); outer.append(spacer)
-        actions = Gtk.Box(spacing=10)
+        # -- after: the result, one thing to do next, and the numbers folded away
+        page = self._page("done", 520)
+        self.medal = CoachView(200, 200); self.medal.set_halign(Gtk.Align.CENTER)
+        self._name(self.medal, "The shield in its finished circle")
+        self.headline = self._label("", "title-1", centre=True)
+        self.summary = self._label("", centre=True); self.summary.set_max_width_chars(50)
+        self.busy = Gtk.Spinner(halign=Gtk.Align.CENTER); self.busy.set_size_request(24, 24)
+        self.btn_main = Gtk.Button(halign=Gtk.Align.CENTER); self.btn_main.add_css_class("pill")
+        self.btn_main.connect("clicked", lambda *_: self.push_key(self._main))
+        head = Gtk.Box(orientation=V, spacing=12)
+        for w in (self.medal, self.headline, self.summary, self.busy, self.btn_main):
+            head.append(w)
+        self.btn_main.set_margin_top(6)
+        page.append(head)
+        self.more = Adw.PreferencesGroup(); page.append(self.more)
+        self.done_note = self._label("", "dim-label", centre=True); page.append(self.done_note)
+        self._rows, self._details = [], None          # what `more` shows now
+        self._row_widgets, self._folded = [], None
+        self.btn_glasses = None                       # the glasses row's button, while it is offered
+
+        # -- one fixed row of buttons under all three
+        outer.append(Gtk.Separator())
+        bar = Gtk.Box(spacing=12)
+        for side in ("top", "bottom", "start", "end"):
+            getattr(bar, f"set_margin_{side}")(24 if side in ("start", "end") else 12)
         self.btn_cancel = Gtk.Button(label="Cancel"); self.btn_cancel.connect("clicked", lambda *_: self.push_key(KEY_ESC))
-        self.btn_next = Gtk.Button(label="Start"); self.btn_next.add_css_class("suggested-action"); self.btn_next.add_css_class("pill")
-        self.btn_next.connect("clicked", lambda *_: self.push_key(KEY_ENTER))
-        self.btn_cancel.set_hexpand(True); self.btn_next.set_hexpand(True)
-        self.btn_skip = Gtk.Button(label="Skip"); self.btn_skip.connect("clicked", lambda *_: self.push_key(KEY_ENTER)); self.btn_skip.set_visible(False)
-        # offered on the done card: a short second sweep with glasses on, in this same window
-        self.btn_glasses = Gtk.Button(label="I also wear glasses"); self.btn_glasses.add_css_class("pill")
-        self.btn_glasses.connect("clicked", lambda *_: self.push_key("glasses")); self.btn_glasses.set_visible(False)
-        self.btn_glasses.set_hexpand(True)
-        actions.append(self.btn_cancel); actions.append(self.btn_glasses); actions.append(self.btn_next)
-        outer.append(actions)
+        self.foot = self._label("", "dim-label", centre=True); self.foot.set_hexpand(True)
+        self.btn_next = Gtk.Button(label="Start"); self.btn_next.connect("clicked", lambda *_: self.push_key(self._next))
+        for w in (self.btn_cancel, self.foot, self.btn_next):
+            w.set_valign(Gtk.Align.CENTER); bar.append(w)
+        self.footer = self._clamp(bar); outer.append(self.footer)
+        self._main, self._next = "finish", KEY_ENTER
+
         self._accent_probe = Gtk.Label(); self._accent_probe.add_css_class("accent"); self._accent_probe.set_visible(False)
         outer.append(self._accent_probe)
-        self.body = outer                   # the manager app re-parents this into its own window
-        self._phase = None; self._pass_done_t = 0.0; self.sound = True; self._w_samples = []
+        self._phase = None; self._pass_done_t = -9.0; self.sound = True; self._w_samples = []
         self._gsound = None
         self.guide = guidemod.PoseGuide(still=self.coach.reduce_motion)
+        self._nose = (0.0, 0.0)             # sweep: where the capture loop says the shield is
         self._lean = None                   # last live lean ratio: a lost face must not resize the shield
-        self.win.connect("realize", self._themed)
-
-    def _themed(self, *_) -> None:
-        """Pick up the user's theme: accent from an .accent-styled probe, dark from libadwaita."""
-        acc = _rgba(self._accent_probe)
-        self.preview.accent = acc
-        self.coach.accent = acc
+        outer.connect("map", self._themed)            # not the window's realize: the app has its own window
         try:
-            self.coach.dark = Adw.StyleManager.get_default().get_dark()
+            Adw.StyleManager.get_default().connect("notify::dark", lambda *_: GLib.idle_add(self._themed))
         except Exception:
             pass
+        self.coach.ease = self.SMOOTH
+
+    # -- building blocks
+    @staticmethod
+    def _name(widget, text: str) -> None:
+        try:
+            widget.update_property([Gtk.AccessibleProperty.LABEL], [text])
+        except Exception:
+            pass
+
+    @staticmethod
+    def _label(text: str, *classes, centre: bool = False) -> Gtk.Label:
+        lb = Gtk.Label(label=text, xalign=0.5 if centre else 0.0, wrap=True)
+        if centre:
+            lb.set_justify(Gtk.Justification.CENTER)
+        for c in classes:
+            lb.add_css_class(c)
+        return lb
+
+    def _clamp(self, child, width: int = 0) -> Adw.Clamp:
+        width = (width or self.WIDE) + 48
+        c = Adw.Clamp(maximum_size=width, tightening_threshold=width); c.set_child(child)
+        return c
+
+    def _page(self, name: str, width: int = 0) -> Gtk.Box:
+        """A centred column that scrolls when the window is too small for it."""
+        col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=24, valign=Gtk.Align.CENTER)
+        for side in ("top", "bottom", "start", "end"):
+            getattr(col, f"set_margin_{side}")(24)
+        sc = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, vexpand=True)
+        sc.set_child(self._clamp(col, width)); self.view.add_named(sc, name)
+        return col
+
+    @staticmethod
+    def _chip(card, size) -> Preview:
+        """The small live picture at the start of a card: a mirror, nothing is drawn on it."""
+        p = Preview(*size); p.plain = True; p.picture.add_css_class("fu-picture")
+        p.set_valign(Gtk.Align.CENTER)
+        for side in ("top", "bottom", "start"):
+            getattr(p, f"set_margin_{side}")(12)
+        card.append(p)
+        return p
+
+    def _themed(self, *_) -> bool:
+        """Pick up the user's theme: accent from an .accent-styled probe, dark from libadwaita."""
+        for c in (self.coach, self.hero, self.medal):
+            c.accent = _rgba(self._accent_probe); c.queue_draw()
+        self.preview.accent = self.mirror.accent = self.coach.accent
+        return False
 
     def _chime(self) -> None:
         """A discreet confirmation chime. Fail-soft: silent if the runtime has no sound library
@@ -1275,156 +1429,252 @@ class CalibrateWindow(_Shell):
             pass
 
     def _say(self, text: str) -> None:
-        """Speak the live guidance to assistive tech. All of it is drawn in pixels (the coach) or sits in
-        overlay labels that are never in the focus order, so a screen-reader user would otherwise get
-        nothing during enrolment — a credential-setup flow. Deduped so only real changes are announced,
-        never every frame. Fail-soft and version-soft (announce() is GTK 4.14+)."""
+        """Speak the live guidance to assistive tech: the coach is pixels and the labels beside it are never
+        in the focus order, so a screen-reader user would otherwise get nothing during enrolment.
+        Deduped so only real changes are announced, never every frame. Fail-soft and version-soft
+        (announce() is GTK 4.14+)."""
         text = " ".join((text or "").split())
         if not text or text == getattr(self, "_said", None):
             return
         self._said = text
         try:
-            self.coach.announce(text, Gtk.AccessibleAnnouncementPriority.MEDIUM)   # GTK 4.14+
+            self.body.announce(text, Gtk.AccessibleAnnouncementPriority.MEDIUM)   # GTK 4.14+
         except Exception:
             try:
                 self.coach.update_property([Gtk.AccessibleProperty.DESCRIPTION], [text])
             except Exception:
                 pass
 
-    def _ensure_dots(self, n: int) -> None:
-        if len(self._dot_widgets) == n:
-            return
-        for w in self._dot_widgets:
-            self.dots.remove(w)
-        self._dot_widgets = []
-        for _ in range(n):
-            d = Gtk.Label(label="\u2b24"); d.add_css_class("fu-dim"); d.add_css_class("fu-dot"); self.dots.append(d); self._dot_widgets.append(d)
+    # -- buttons and keys
+    def push_key(self, k: str) -> None:
+        """A button was pressed. The manager app replaces this. In the window of a terminal command every
+        way on from the finished card is Enter: the command then saves, tests and reports."""
+        self._keys.put(KEY_ENTER if k in ("finish", "test", "retry") else k)
+
+    def _on_key(self, c, keyval, code, state) -> bool:
+        if keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter):         # Enter = the main button, if there is one now
+            if self._phase == "done" and self.btn_main.get_visible() and self._main == "finish":
+                self.push_key("finish")
+            elif self.btn_next.get_visible() and self.btn_next.get_sensitive():
+                self.push_key(self._next)
+            return True
+        return super()._on_key(c, keyval, code, state)
+
+    def _set_next(self, label: str, action: str, suggested: bool = False) -> None:
+        """The button at the end of the row; no label = no button."""
+        self._next = action
+        self.btn_next.set_visible(bool(label))
+        if label:
+            self.btn_next.set_label(label)
+        (self.btn_next.add_css_class if suggested else self.btn_next.remove_css_class)("suggested-action")
 
     def _set_phase(self, phase: str) -> None:
         if phase == self._phase:
             return
         self._phase = phase
-        self.summary.set_visible(phase == "done")
-        self.bar.set_visible(False)              # the coach's hold-ring carries progress; no duplicate bar
-        # the multi-line intro text sits at the top, so push the coach down during the intro to give the
-        # text its own band (it was overlapping the shield/ring); the scan words are short and don't need it
-        self.coach.set_margin_top(118 if phase == "intro" else 0)
-        self.dots.set_visible(phase != "done")
-        self.count.set_visible(phase == "measuring")   # "Step N of M" only during the sweep
-        self.btn_next.set_label({"intro": "Start", "measuring": "Skip pass", "done": "Finish"}.get(phase, "Start"))
-        (self.btn_next.add_css_class if phase != "measuring" else self.btn_next.remove_css_class)("suggested-action")
+        self.view.set_visible_child_name({"intro": "intro", "done": "done"}.get(phase, "scan"))
+        self.btn_cancel.set_visible(phase != "done")
+        self.foot.set_label("")
+        self.btn_next.set_sensitive(True)
+        if phase == "intro":
+            self._check = enrolview.Steady()
+            self._pass_done_t = -9.0; self._nose = (0.0, 0.0); self.coach.ring_memory.reset()
 
+    # -- one snapshot
     def _apply(self, s: dict) -> bool:
         try:
-            if s.get("frame") is not None:
-                self.preview.set_frame(s["frame"])
-            ok = s.get("ok")
-            self.preview.set_box(s.get("box"), "dark" if s.get("light") == "dark" else ("sampled" if s.get("counted") else ("track" if s.get("box") else "none")))
             phase = s.get("phase", "measuring")
             phase = "measuring" if phase == "run" else phase      # guided_setup calls a pass 'run' (review A1)
+            if phase == "intro" and not s.get("camera_stalled"):
+                self.kind = enrolview.kind_of(s)
+            elif phase == "done" and "headline" not in s and self._phase is None:
+                self.kind = "sweep"
             self._set_phase(phase)
-            n, i = s.get("total", 0), s.get("index", 0)
-            self._ensure_dots(n)
-            for k, d in enumerate(self._dot_widgets):
-                d.remove_css_class("fu-dim"); d.remove_css_class("accent"); d.remove_css_class("fu-dot-now")
-                if k < i:
-                    d.add_css_class("accent")
-                elif k == i and phase == "measuring":
-                    d.add_css_class("fu-dot-now")
-                else:
-                    d.add_css_class("fu-dim")
-            if phase == "measuring":
-                self.count.set_label(f"Step {i + 1} of {n}")
-            self.btn_glasses.set_visible(phase == "done" and bool(s.get("offer_glasses")))
-            self.btn_cancel.set_visible(phase != "done")
+            if s.get("frame") is not None and phase != "done":
+                (self.mirror if phase == "intro" else self.preview).set_frame(s["frame"])
             if phase != "measuring":
                 self.guide.reset(); self._lean = None
-            if phase == "intro":
-                self.preview.set_cue(None, False, 0.0)
-                self.coach.set_pose(0.0, 0.0, "centre", 0.0, False)
-                self.word.set_label(s.get("intro_text") or "Sit comfortably in your usual light")
-                if s.get("manual_start"):
-                    _set_pill(self.pill_over, "Press Start when ready", "")
-                elif s.get("light") == "dark":
-                    _set_pill(self.pill_over, "Face too dark", "bad")
-                elif s.get("ready"):
-                    cd = s.get("countdown")
-                    _set_pill(self.pill_over, f"Starting in {cd:.0f}" if cd and cd > 0.5 else "Starting", "ok")
-                elif s.get("waited", 0) > 6:
-                    _set_pill(self.pill_over, "Sit in front of the camera", "warn")
-                else:
-                    _set_pill(self.pill_over, "Looking for you", "")
-                self._say(self.word.get_label())
-                return False
-            if phase == "done":
-                self.preview.set_cue(None, False, 0.0)
-                self.coach.set_pose(0.0, 0.0, "centre", 1.0, bool(s.get("ok", True)))
-                self.word.set_label(s.get("headline", "Done"))
-                self.summary.set_label(s.get("summary", ""))
-                left = s.get("closing_in")
-                if s.get("ok", True):
-                    _set_pill(self.pill_over, f"\u2713 Done · closing in {left:.0f}" if left else "\u2713 Done", "ok")
-                else:
-                    _set_pill(self.pill_over, "Nothing saved", "bad")
-                self._say(f"{self.word.get_label()}. {s.get('summary', '')}")
-                return False
-            if "cue" not in s:                    # the camera skipped a frame: leave the coach as it stands
-                if s.get("camera_stalled"):
-                    _set_pill(self.pill_over, "Camera not responding\u2026", "bad")
-                    self._say(self.pill_over.get_text())
-                return False
-            if s.get("pass_done"):
-                self._pass_done_t = time.monotonic()
-                self._chime()
-            cue = s.get("cue", "centre")
-            # Merged Face-ID scan (ring_segs present): the shield MIRRORS the user's live head estimate
-            # (CoachView eases it, smoothing jitter) and the coverage ring shows what's left, with an
-            # arrow to the next direction. Classic guided/condition passes (no ring): the shield
-            # DEMONSTRATES the target pose for the user to copy.
-            # depth (lean) passes: feed the coach the LIVE face-width ratio so the shield mirrors the
-            # user's distance. Baseline = median width from the ordinary directional poses.
-            box = s.get("box"); box_w = box[2] if box else None
-            if box_w and cue not in ("closer", "away") and len(self._w_samples) < 80:
-                self._w_samples.append(box_w)
-            base_w = sorted(self._w_samples)[len(self._w_samples) // 2] if self._w_samples else None
-            if cue not in ("closer", "away"):
-                self._lean = None
-            elif base_w and box_w:
-                self._lean = box_w / base_w
-            box_seen, target = s.get("box") is not None, s.get("target")
-            state = self.guide.update(time.monotonic(), i, s.get("pose"), target, ok=ok, reach=s.get("reach"),
-                                      directional=cue in calmod.DIRECTIONAL_CUES and target is not None, blocked=box_seen)
-            arrived = state == "arrived"
-            ring_segs = s.get("ring_segs")
-            if ring_segs is not None:
-                pose = self.guide.pose
-                ring = {"segs": ring_segs, "done": s.get("ring_done") or [], "active": s.get("ring_active")}
-                self.coach.set_pose(pose[0], pose[1], cue, s.get("progress", 0.0), arrived, ring=ring, lean_scale=self._lean, state=state)
-            else:
-                tgt = s.get("target") or (0.0, 0.0)
-                self.coach.set_pose(tgt[0], tgt[1], cue, s.get("progress", 0.0), arrived, state=state)
-            self.preview.set_cue(None, False, 0.0)
-            # one state drives the word, the coach's arrow and (through calibration.reach) the capture band
-            self.word.set_label(guidemod.word(state, s.get("text") or self.CUE_WORD.get(cue, "")))
-            # the arrow + ring convey the guidance; the pill appears only for a problem, else hides
-            if (time.monotonic() - self._pass_done_t) < 0.9:
-                self.pill_over.set_visible(True); _set_pill(self.pill_over, "\u2713 Got it", "ok")
-            elif state in guidemod.LOST_STATES:
-                self.pill_over.set_visible(False)      # the word already says it
-            elif s.get("light") == "dark":
-                self.pill_over.set_visible(True); _set_pill(self.pill_over, "Too dark \u2014 turn a light on", "bad")
-            elif s.get("small"):
-                _set_pill(self.pill_over, "Come a little closer", "warn")
-            else:
-                self.pill_over.set_visible(False)
-            ann = ([f"Step {i + 1} of {n}"] if n else []) + [self.word.get_label()]
-            if self.pill_over.get_visible() and self.pill_over.get_text():
-                ann.append(self.pill_over.get_text())
-            self._say(". ".join(a for a in ann if a))
+            {"intro": self._show_intro, "done": self._show_done}.get(phase, self._show_scan)(s)
         finally:
             self._pending = False
         return False
 
+    def _show_intro(self, s: dict) -> None:
+        if "face" not in s and s.get("style") == "sweep" and not s.get("waiting") and not s.get("camera_stalled"):
+            return                                # the camera skipped a frame: leave everything as it stands
+        if s.get("camera_stalled") and self._moves is not None:
+            v = None; check = enrolview.camera_check(s)
+        else:
+            v = enrolview.intro_view(s, self.kind); check = v.check
+        check = self._check.feed(time.monotonic(), check, good=check[0] == "ok",
+                                 at_once=bool(s.get("start_refused") or s.get("camera_stalled")) or check[0] == "wait"
+                                 or (self._check.shown or ("",))[0] == "wait")
+        level, title, text = check
+        self.check_title.set_label(title); self.check_text.set_label(text)
+        self.check_icon.set_visible(level != "wait"); self.check_wait.set_visible(level == "wait")
+        (self.check_wait.start if level == "wait" else self.check_wait.stop)()
+        self.check_icon.set_from_icon_name("emblem-ok-symbolic" if level == "ok" else "dialog-warning-symbolic")
+        for c, on in (("success", level == "ok"), ("warning", level == "warn")):
+            (self.check_icon.add_css_class if on else self.check_icon.remove_css_class)(c)
+        if v is not None:
+            moves = (v.heading, v.about, tuple(v.moves))
+            if moves != self._moves:
+                self._moves = moves
+                old = self.moves.get_first_child()
+                if old is not None:
+                    self.moves.remove(old)
+                g = Adw.PreferencesGroup(title=GLib.markup_escape_text(v.heading), description=GLib.markup_escape_text(v.about))
+                for n, (name, about) in enumerate(v.moves, 1):
+                    row = Adw.ActionRow(title=GLib.markup_escape_text(name), subtitle=GLib.markup_escape_text(about))
+                    num = Gtk.Label(label=str(n))
+                    for c in ("title-3", "accent", "numeric"):
+                        num.add_css_class(c)
+                    row.add_prefix(num); g.add(row)
+                self.moves.append(g)
+            self.note.set_label(v.note); self.foot.set_label(v.starts)
+            self.btn_next.set_sensitive(v.can_press)
+        self._set_next("Start", KEY_ENTER, True)
+        self.hero.set_sweep(demo=True, room=False)
+        self._say(f"{title}. {text}" if self._said_intro(s) else f"{self._moves[0]}. {title}. {text}")
+
+    def _said_intro(self, s) -> bool:
+        """The heading is announced once per intro, the camera's verdict every time it changes."""
+        first = getattr(self, "_intro_said", None) != self._moves
+        self._intro_said = self._moves
+        return not first
+
+    def _show_done(self, s: dict) -> None:
+        if "headline" not in s and "failed_kind" not in s:
+            return                                # a skipped frame after the end
+        d = enrolview.done_view(s, self.kind, self.app, self.stage, self.result)
+        ticks, off = enrolview.done_ring(s, d.registered)
+        self.medal.set_sweep(ticks=ticks, off=off, cue="centre", mood=d.mood, badge=d.badge,
+                             busy=self.stage == "testing", room=False)
+        self.headline.set_label(d.title); self.summary.set_label(d.body)
+        self.busy.set_visible(d.busy); (self.busy.start if d.busy else self.busy.stop)()
+        self.btn_main.set_visible(d.primary is not None)
+        if d.primary:
+            self.btn_main.set_label(d.primary[0]); self._main = d.primary[1]
+        (self.btn_main.add_css_class if d.suggested else self.btn_main.remove_css_class)("suggested-action")
+        self._set_next(*(d.footer or ("", "finish")), suggested=bool(d.footer) and not d.suggested)
+        self.btn_next.set_sensitive(self.stage != "testing")
+        self.footer.set_visible(d.footer is not None)
+        self.done_note.set_label(d.note)
+        if d.rows != self._rows or d.details != self._details:
+            self._fill_more(d)
+        self._say(f"{d.title}. {d.body}")
+
+    def _fill_more(self, d) -> None:
+        for w in self._row_widgets + ([self._folded] if self._folded is not None else []):
+            self.more.remove(w)
+        self._row_widgets, self.btn_glasses = [], None
+        for icon, title, sub, button in d.rows:
+            row = Adw.ActionRow(title=GLib.markup_escape_text(title), subtitle=GLib.markup_escape_text(sub))
+            if hasattr(row, "set_subtitle_lines"):
+                row.set_subtitle_lines(4)
+            if icon:
+                row.add_prefix(Gtk.Image.new_from_icon_name(icon))
+            if button:
+                b = Gtk.Button(label=button[0], valign=Gtk.Align.CENTER)
+                b.connect("clicked", lambda _b, a=button[1]: self.push_key(a))
+                row.add_suffix(b); row.set_activatable_widget(b)
+                if button[1] == "glasses":
+                    self.btn_glasses = b
+            self.more.add(row); self._row_widgets.append(row)
+        if d.details != self._details:            # else the same row goes back, still open if it was
+            self._folded = None
+            if d.details:
+                self._folded = Adw.ExpanderRow(title="Measurements", subtitle="How closely your own face matched")
+                for title, sub, value in d.details:
+                    row = Adw.ActionRow(title=GLib.markup_escape_text(title), subtitle=GLib.markup_escape_text(sub))
+                    if hasattr(row, "set_subtitle_lines"):
+                        row.set_subtitle_lines(3)
+                    if value:
+                        v = Gtk.Label(label=value); v.add_css_class("numeric"); v.add_css_class("dim-label"); row.add_suffix(v)
+                    self._folded.add_row(row)
+        if self._folded is not None:
+            self.more.add(self._folded)
+        self._rows, self._details = d.rows, d.details
+        self.more.set_visible(bool(d.rows or d.details))
+
+    def _show_scan(self, s: dict) -> None:
+        now = time.monotonic()
+        if "cue" not in s:                    # the camera skipped a frame: leave the coach as it stands
+            if s.get("camera_stalled"):
+                self._set_hint("The camera is not answering", "warn"); self._say(self.hint.get_text())
+            return
+        if s.get("pass_done"):
+            self._pass_done_t = now
+            self._chime()
+        n, i = s.get("total", 0), s.get("index", 0)
+        cue, target, ok = s.get("cue", "centre"), s.get("target"), s.get("ok")
+        sweep = s if s.get("style") == "sweep" else None      # judged in the capture loop already (engine/sweep.py)
+        if sweep:
+            state = sweep["state"]
+            self._show_sweep(sweep, cue, state)
+            self._set_next("Skip leaning" if sweep.get("move") == 3 else "", KEY_ENTER)     # skipping the circle would save nothing
+            self.bar.set_fraction(min(1.0, s.get("overall", 0.0)))
+        else:
+            state = self._show_pose(s, i, cue, target, ok, now)
+            self._set_next("Skip pose", KEY_ENTER)
+            self.bar.set_fraction(min(1.0, (i + s.get("progress", 0.0)) / n) if n else 0.0)
+        # one state drives the word, the coach's arrow and (through calibration.reach) the capture band
+        v = enrolview.scan_view(s, state, s.get("text") or self.CUE_WORD.get(cue, ""),
+                                earned=now - self._pass_done_t < self.EARNED_S and not s.get("pass_done"))
+        self.step.set_label(v.step); self.word.set_label(v.word)
+        self._set_hint(v.hint, v.level)
+        self._say(". ".join(a for a in (v.step, v.word, v.hint) if a))
+
+    def _set_hint(self, text: str, level: str = "") -> None:
+        self.hint.set_label(text)
+        self.hint_icon.set_visible(level in ("ok", "warn"))
+        if level in ("ok", "warn"):
+            self.hint_icon.set_from_icon_name("emblem-ok-symbolic" if level == "ok" else "dialog-warning-symbolic")
+        for c, on in (("success", level == "ok"), ("warning", level == "warn")):
+            for w in (self.hint, self.hint_icon):
+                (w.add_css_class if on else w.remove_css_class)(c)
+
+    def _show_sweep(self, s: dict, cue: str, state: str) -> None:
+        if not (self.coach.reduce_motion and state == "searching"):      # reduced motion: no drift back to the centre
+            nose = s.get("nose") or {}
+            if nose.get("angle") is not None:
+                r = min(1.35, self.TRAVEL * nose["reach"])
+                self._nose = (math.cos(nose["angle"]) * r, -math.sin(nose["angle"]) * r)
+            else:                                 # about level: too little to name a direction, enough to tilt by
+                self._nose = tuple(self.TRAVEL * max(-0.15, min(0.15, v)) for v in sweepmod.place(s.get("shown") or (0.0, 0.0)))
+        if cue not in ("closer", "away"):
+            self._lean = None
+        elif s.get("lean") is not None:
+            self._lean = s["lean"]
+        self.coach.set_sweep(nose=self._nose, ticks=s["ticks"], before=s.get("ticks_before"), off=s.get("ticks_off") or (),
+                             gaps=s.get("gaps") or (), state=state, cue=cue, progress=s.get("progress", 0.0), lean=self._lean)
+
+    def _show_pose(self, s: dict, i: int, cue: str, target, ok, now: float) -> str:
+        """The ring, guided and calibration styles: poses held one by one. Returns the guide's verdict.
+
+        ring_segs present: the shield MIRRORS the user's live head and the segmented ring shows what is
+        left. Otherwise it DEMONSTRATES the target pose for the user to copy. In the lean passes it gets
+        the live face width against the median of the ordinary poses."""
+        box = s.get("box"); box_w = box[2] if box else None
+        if box_w and cue not in ("closer", "away") and len(self._w_samples) < 80:
+            self._w_samples.append(box_w)
+        base_w = sorted(self._w_samples)[len(self._w_samples) // 2] if self._w_samples else None
+        if cue not in ("closer", "away"):
+            self._lean = None
+        elif base_w and box_w:
+            self._lean = box_w / base_w
+        state = self.guide.update(now, i, s.get("pose"), target, ok=ok, reach=s.get("reach"),
+                                  directional=cue in calmod.DIRECTIONAL_CUES and target is not None, blocked=box is not None)
+        arrived = state == "arrived"
+        if s.get("ring_segs") is not None:
+            pose = self.guide.pose
+            ring = {"segs": s["ring_segs"], "done": s.get("ring_done") or [], "active": s.get("ring_active")}
+            self.coach.set_pose(pose[0], pose[1], cue, s.get("progress", 0.0), arrived, ring=ring, lean_scale=self._lean, state=state)
+        else:
+            tgt = target or (0.0, 0.0)
+            self.coach.set_pose(tgt[0], tgt[1], cue, s.get("progress", 0.0), arrived, state=state)
+        return state
+
     def on_close(self) -> None:
-        self.preview.stop()
-        self.coach.stop()
+        for w in (self.preview, self.mirror, self.coach, self.hero, self.medal):
+            w.stop()

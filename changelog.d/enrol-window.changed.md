@@ -1,0 +1,3 @@
+- the registration window explains the moves first and tells you whether the camera sees you, is too dark or is too far; its text no longer covers the camera picture
+- the shield and its circle are redrawn: a circle of fine ticks on every page, clearer signs for "too far", "too fast" and "face lost" that do not rely on colour, and proper colours in light mode (the shield was nearly black there)
+- after registering in the app, "Test unlock" on the finished page tries your face at once and says there whether it worked and what to do if it did not; the measurements are folded away in plain words

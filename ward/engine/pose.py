@@ -208,6 +208,21 @@ def ratios(landmarks68: np.ndarray, roll_deg: float) -> dict[str, float]:
     return out
 
 
+def face_span(landmarks68: np.ndarray, yaw_deg: float = 0.0) -> float | None:
+    """Eye-line to mouth-line distance over the distance between the eyes, corrected for yaw. It
+    shrinks as the head tips back from a level or already raised pose, so it can confirm an "up" the
+    pitch lost. For poses from `estimate` only, whose yaw is overstated about 1.5 times: correcting by
+    all of it would make a level head turned to the side look tipped back."""
+    lm = landmarks68
+    le, re = lm[36:42].mean(axis=0), lm[42:48].mean(axis=0)
+    d = re - le
+    eyes = float(np.hypot(*d))
+    if eyes < 1e-3:
+        return None
+    m = (lm[48] + lm[54] + lm[51] + lm[57]) / 4 - (le + re) / 2
+    return float(abs(d[0] * m[1] - d[1] * m[0]) / eyes ** 2 * np.cos(np.radians(0.6 * yaw_deg)))
+
+
 @dataclass
 class Neutral:
     """The user's own ratios at their neutral pose (median over the calibration frames)."""

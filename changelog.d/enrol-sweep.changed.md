@@ -1,0 +1,2 @@
+- registering your face is now one continuous movement: press Start, look at the camera, turn your head slowly in a circle twice, lean in and back. There is no exact angle to hit, looking up has no "too far", and a tick turns green only when a picture from that angle was really used (`ward enroll --style ring` or `guided` keep the older ways)
+- registration no longer starts by itself, looking down to press Start no longer shifts what Ward takes as looking straight ahead, and the result stays on screen until you close it (it is saved before it appears)

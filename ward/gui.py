@@ -16,6 +16,7 @@ import cv2
 import numpy as np
 
 from . import display as disp
+from . import guide as guidemod
 from .engine import brightness
 from .engine import pose as posemod
 from .engine.capture import Capture
@@ -674,14 +675,51 @@ class _LiveSample:
 
 def guided_setup(st: Store, cap: Capture, models: Models, cams: dict, rec: dict, mirror: bool = True,
                  need: int | None = None, timeout: float | None = None,
-                 identity: str = "", condition: str = "", poses=None, style: str = "guided"):
+                 identity: str = "", condition: str = "", poses=None, style: str = "guided", commit=None):
     """ONE guided window that both ENROLLS and CALIBRATES (roadmap: fused setup). For each pose the
     window guides the head to a target (chase-the-dot with a derived arrow, so left/right is always
     right in the mirrored preview), captures embeddings in the `_Sampler` PROCESS, and keeps them
     smooth. Enrollment uses the best per-pose frames; the REMAINING (held-out) frames measure real
     distances so the gate is honest in the same sweep. Returns a dict summary, or None if cancelled.
-    """
+
+    `commit(result)` is called when the sweep has succeeded, before the done card is shown, so a card
+    that waits for the user never claims something that is not on disk yet; again with result None
+    after a glasses sweep. If it raises, the card says so.
+
+    SNAPSHOTS of style="sweep" (engine/sweep.py; all of it survives `display.encode_snapshot`). Angles
+    are radians on SCREEN, 0 at screen right, growing clockwise; poses are display space.
+      every phase  style "sweep" · phase "intro"|"run"|"done" · index, total: move - 1 and 3 ·
+                   frame, box, light, fps as in the other styles. A run snapshot WITHOUT "cue" means
+                   the camera skipped a frame (`camera_stalled` after 2 s): keep the last picture.
+      intro        manual_start True (nothing starts by itself) · face, light_ok, close_enough: True |
+                   False | None (not known without a face) · can_start: Start works now ·
+                   start_refused: Start was pressed in the last 2 s and could not work ·
+                   intro_text, laps · condition "" | "glasses" …
+      run          move 1 look at the camera | 2 turn in a circle | 3 lean in, then back ·
+                   lap, laps (lap is 0 outside move 2) · text: the instruction · cue "centre" |
+                   "sweep" | "closer" | "away" ·
+                   ticks: TICKS floats for the current lap, tick 0 at screen right, clockwise.
+                   Paint green ONLY at 1.0 (enrolled); 0.5 = a frame from there is being processed ·
+                   ticks_before: the first lap's ticks as it ended, None during lap 1 ·
+                   ticks_off: indices this camera or this sweep does not need: never green ·
+                   nose {"angle": radians | None (about level), "reach": 0..1+ (1 = at the ring)}. Place
+                   the shield from this, not from `pose`: ticks and nose share one geometry ·
+                   state: guide.PoseGuide's word: short (turning) | fast | far | lost | lost_far |
+                   searching, plus arrived in moves 1 and 3 · shown: the (yaw, pitch) to tilt the shield
+                   by: held while the face is lost, eased home once given up · pose: the live one or None ·
+                   gaps: screen angles still missing, nearest first; [] until pointing there helps ·
+                   progress 0..1 of this move or lap · overall 0..1 of the whole enrolment ·
+                   lean: face width against rest, move 3 only · pass_done: a move or lap just ended ·
+                   up_skipped: looking up cannot be measured on this camera
+      done         ok, headline, summary (text) and as values: saved · models · poses_saved ·
+                   poses_total · poses_got (also when nothing is saved) · failed_kind "" | "camera" |
+                   "worker" | "poses" | "save" (with error) · missed [plain names] · dark_ok · cameras {"ir"|"rgb": {"median", "p95",
+                   "limit", "checks"}} (only measured cameras) · up_skipped · offer_glasses ·
+                   closing_in is always None: the card waits for the user. After a glasses sweep the
+                   values stay those of the main enrolment and `extra` {"condition", "models",
+                   "missed", "stopped"} describes the added one."""
     from .engine import calibration as cal
+    from .engine import sweep as sweepmod
     from .engine.detect import fuse
     from collections import defaultdict, deque
     from . import hw
@@ -697,6 +735,7 @@ def guided_setup(st: Store, cap: Capture, models: Models, cams: dict, rec: dict,
     # are ring segments, placed by their display target; the hub (centre) and the lean/light tail are
     # not. Computed once; the per-frame snapshot says which segments are done and which is active.
     ring_mode = style == "ring"
+    sweep_mode = style == "sweep"
     # Up-ratio saturation (see calibration.UP_SATURATION_RATIO). On a RE-enrol with a stored neutral
     # (and no personal 3-D model, whose PnP pitch doesn't saturate) we already know the resting ratio,
     # so drop the unreachable up-ward poses before the ring/segment maps are built from `poses`. A
@@ -707,7 +746,7 @@ def guided_setup(st: Store, cap: Capture, models: Models, cams: dict, rec: dict,
     # resting pose is measured in this window, and the up direction reads properly
     by_points = getattr(models, "detector_kind", "") == "yunet"
     _stored_nr = {} if by_points else st.calib.get("neutral_ratios") or {}
-    if st.calib.get("shape3d") is None and cal.up_saturated(_stored_nr.get("pitch")):
+    if not sweep_mode and st.calib.get("shape3d") is None and cal.up_saturated(_stored_nr.get("pitch")):   # the sweep measures it now
         _kept = cal.without_up_poses(poses)
         if len(_kept) < len(poses):
             up_saturated_info = {"ratio": round(float(_stored_nr["pitch"]), 3),
@@ -763,12 +802,95 @@ def guided_setup(st: Store, cap: Capture, models: Models, cams: dict, rec: dict,
                "last_sample_t": 0.0, "lmfilter": posemod.LandmarkFilter(), "filter": posemod.PoseFilter(),
                "prev_box": None, "fps_t": time.monotonic(), "fps_n": 0, "fps": 0.0, "emit_t": 0.0,
                "counted_t": 0.0, "ready_since": None, "intro_t0": None,
-               "neutral": None, "neutral_samples": [], "neutral_ratio_samples": []}
+               "neutral": None, "neutral_samples": [], "neutral_ratio_samples": [], "guide": guidemod.PoseGuide()}
     # On a FRESH enrol (no stored neutral or personal 3-D model) the raw pose carries a per-user/camera
     # bias — a low laptop camera reads a level head as "looking up" by ~15-20°, which makes the coach
     # mismatch the head and the down poses unreachable. Measure the user's resting pose during the intro
     # and re-centre every pose/target on it, exactly as the classic free-move path does.
     measure_neutral = neutral is None and shape3d is None
+
+    # -- style="sweep" ------------------------------------------------------------
+    # `poses` stays whole there; `skip` holds the directions this camera cannot measure. Rows of
+    # `caps` carry (…, lap, time) so sweep.split_laps can hold out the second lap.
+    sweep, rest, skip = None, sweepmod.Rest(), set()
+
+    def _store(results) -> None:
+        """Results of the worker → caps. A sweep job travels as a ticket instead of a pose index."""
+        for cell, tag, got in results:
+            ticket = cell if isinstance(cell, tuple) else None
+            pose_i = cell if ticket is None else ticket[0]
+            pose_at, lights = tag
+            if ticket and ticket[2][1] < st_data.get("rest_since", 0.0):
+                got = []                                         # taken before the resting pose was corrected
+            for item in got:
+                caps[pose_i][item[0]].append((item[1], item[2], item[3] if len(item) > 3 else [], lights.get(item[0], ""),
+                                              pose_at) + (ticket[2] if ticket else ()))
+            if ticket and ticket[1] is not None and sweep is not None:
+                sweep.embedded(ticket[1], list(lights), {it[0] for it in got if lights.get(it[0]) != "dark"})
+            if st_data.get("job_t"):
+                t_sub, depth = st_data["job_t"].popleft()
+                dt_job = min(1.0, max(0.1, (time.monotonic() - t_sub) / depth))
+                st_data["job_dt"] = 0.7 * st_data.get("job_dt", dt_job) + 0.3 * dt_job
+
+    def _rest_changed() -> None:
+        """A resting pose was measured: re-centre on it, and drop "up" if it leaves no headroom."""
+        nonlocal up_saturated_info
+        v = rest.value
+        st_data["neutral"] = (v["yaw"], v["pitch"])
+        if measure_neutral and not by_points:                # that key belongs to the dlib-point estimators
+            st.calib["pose_offset"] = [round(v["yaw"], 1), round(v["pitch"], 1)]
+        up = {i for i, p in enumerate(poses) if p[1] in sweepmod.UP_CUES}
+        skip.clear(); up_saturated_info = None
+        if up and shape3d is None and cal.up_saturated(v["ratio"]):
+            skip.update(up)
+            up_saturated_info = {"ratio": round(v["ratio"], 3), "dropped": [poses[i][1] for i in sorted(up)]}
+
+    def _start_sweep() -> None:
+        nonlocal sweep
+        # the detector's own points follow a head tipped back, so nothing has to extend their "up"
+        sweep = sweepmod.Sweep(poses, laps=1 if condition else 2, skip=skip, coarse=not models.has_dlib,
+                               span0=None if by_points else (rest.value or {}).get("span"), timeout=TIMEOUT)
+        st_data["i"] = next((i for i, p in enumerate(poses) if p[1] in sweep.index), len(poses))
+
+    def _end_sweep() -> None:
+        """Move 2 is over: on to leaning, or straight to the end when too little was captured."""
+        lean = [i for i, p in enumerate(poses) if p[1] not in cal.DIRECTIONAL_CUES]
+        got = sum(1 for i, by_sp in caps.items() if any(sweepmod.split_laps(rows, 3) for rows in by_sp.values()))
+        possible = got + len(lean)
+        st_data["i"] = lean[0] if lean and possible * 2 >= len(poses) - len(skip) else len(poses)
+
+    def _sweep_snapshot(base, now, pose_disp, ok, cue, face_w, progress, pass_done) -> dict:
+        moving = sweep is not None and cue == "sweep"
+        guide = st_data["guide"]
+        target = sweep.rim() if moving else (0.0, 0.0) if cue == "centre" else None
+        reach = (sweep.reach if moving else cal.reach(pose_disp, target, pose_tol) if cue == "centre" else None)
+        state = guide.update(now, cue, pose_disp, target, ok=ok, reach=reach, directional=moving or cue == "centre",
+                             blocked=base["box"] is not None)
+        nose = sweep.nose if moving and pose_disp is not None else sweepmod.nose(guide.pose)
+        full = sweep is not None and cue in ("closer", "away")      # the ring stays earned while leaning
+        ring = sweep or sweepmod.Sweep(poses, skip=skip)
+        done_moves = (1.0 if sweep is not None else progress * (cue == "centre")) * 0.2
+        lap_share = 0.6 / ring.laps
+        done_moves += 0.6 if full else (sweep.lap - 1 + sweep.progress) * lap_share if moving else 0.0
+        leans = [p[1] for p in poses if p[1] not in cal.DIRECTIONAL_CUES]
+        if full:
+            done_moves += 0.2 * (leans.index(cue) + progress) / len(leans)
+        elif not leans:
+            done_moves *= 1.25
+        name = {"centre": 1, "sweep": 2}.get(cue, 3)
+        text = {"centre": "Look at the camera", "closer": "Lean in", "away": "Lean back"}.get(cue) or (
+            "Turn your head slowly left, down and right" if skip or condition else "Turn your head slowly in a circle" if ring.lap == 1
+            else "Once more, slowly round")
+        base.update({"phase": "run", "style": "sweep", "pose": pose_disp, "index": name - 1, "total": 3, "move": name, "lap": sweep.lap if moving else 0,
+                     "laps": ring.laps, "cue": cue, "text": text, "target": target, "reach": reach,
+                     "ticks": [0.0 if i in ring.ticks_off else 1.0 for i in range(sweepmod.TICKS)] if full and not sweep.missing else ring.ticks,
+                     "ticks_before": ring.before, "ticks_off": ring.ticks_off, "nose": nose, "state": state, "shown": guide.pose,
+                     "gaps": sweep.gaps if moving else [], "progress": min(1.0, progress), "overall": min(1.0, done_moves),
+                     "lean": face_w / float(np.median(widths)) if cue in ("closer", "away") and face_w and widths else None,
+                     "up_skipped": bool(skip)})
+        if pass_done:
+            base["pass_done"] = True
+        return base
 
     def _finalize_neutral():
         nonlocal poses, caps, seg_idx, ring_segs, centre_i, up_saturated_info
@@ -803,9 +925,17 @@ def guided_setup(st: Store, cap: Capture, models: Models, cams: dict, rec: dict,
         return cal.pose_ok(pose_disp, poses[st_data["i"]][3], pose_tol)
 
     def advance():
-        if st_data["i"] == 0 and widths:
-            pass
-        st_data["i"] += 1; st_data["hits"] = 0; st_data["started"] = time.monotonic(); st_data["active"] = 0.0
+        if sweep_mode and st_data["i"] == 0:
+            if rest.settle():
+                _rest_changed()
+            _start_sweep()
+        elif sweep_mode and sweep is not None and poses[st_data["i"]][1] in sweep.index:
+            if sweep.next_lap() == "lap":
+                return
+            _end_sweep()
+        else:
+            st_data["i"] += 1
+        st_data["hits"] = 0; st_data["started"] = time.monotonic(); st_data["active"] = 0.0
 
     def step():
         nonlocal sampler
@@ -817,12 +947,20 @@ def guided_setup(st: Store, cap: Capture, models: Models, cams: dict, rec: dict,
                     return None                              # closing the summary keeps the finished enrolment
                 st_data["cancel"] = True
             elif k == disp.KEY_ENTER:
-                if st_data["phase"] == "intro":
+                if st_data["phase"] == "intro" and sweep_mode:
+                    if not st_data.get("can_start"):
+                        st_data["refused_t"] = time.monotonic(); continue
+                    rest.at_start(); _rest_changed()
+                    st_data["guide"].reset()
+                    st_data["phase"] = "run"; st_data["started"] = st_data["run_t"] = time.monotonic(); st_data["active"] = 0.0
+                elif st_data["phase"] == "intro":
                     _finalize_neutral()                          # re-centre the scan on the user's neutral
                     st_data["phase"] = "run"; st_data["started"] = time.monotonic(); st_data["active"] = 0.0
                 elif st_data["phase"] == "done":
                     return None
                 elif st_data["phase"] == "run":
+                    if sweep_mode and time.monotonic() - st_data["run_t"] < 1.0:
+                        continue                                 # a double click on Start is not "skip"
                     advance()
                     if st_data["i"] >= len(poses):
                         finish()
@@ -832,7 +970,9 @@ def guided_setup(st: Store, cap: Capture, models: Models, cams: dict, rec: dict,
         dt = min(0.25, now - st_data.get("last_step_t", now)); st_data["last_step_t"] = now
         if st_data["phase"] == "done":
             left = (DONE_AUTOCLOSE_S * (2 if st_data.get("offer_glasses") else 1)) - (now - st_data["done_t"])
-            if st_data["done"].get("ok") and left <= 0:
+            if sweep_mode:
+                left = None                                  # the card waits: it offers a test and glasses
+            elif st_data["done"].get("ok") and left <= 0:
                 return None                                  # auto-finish: the summary is printed in the terminal too
             fr = cap.read_one(primary, flush=0)
             snap = dict(st_data["done"]); snap["closing_in"] = left if st_data["done"].get("ok") else None
@@ -847,7 +987,8 @@ def guided_setup(st: Store, cap: Capture, models: Models, cams: dict, rec: dict,
         if fr is None:
             stalled = now - st_data.get("last_frame_t", now) > 2.0
             return {"phase": "run" if st_data["phase"] == "run" else st_data["phase"], "index": st_data["i"],
-                    "total": len(poses), "camera_stalled": stalled}
+                    "total": len(poses), "camera_stalled": stalled} if not sweep_mode else {
+                    "phase": st_data["phase"], "style": "sweep", "camera_stalled": stalled}
         st_data["last_frame_t"] = now
         st_data["fps_n"] += 1
         if now - st_data["fps_t"] >= 1.0:
@@ -865,8 +1006,34 @@ def guided_setup(st: Store, cap: Capture, models: Models, cams: dict, rec: dict,
         b = ((w - box.x - box.w) if mirror else box.x, box.y, box.w, box.h) if box is not None else None
         base = {"frame": img, "box": b, "light": light_state, "fps": st_data["fps"]}
 
+        def head():
+            """This frame's (landmarks, unfiltered pose, filtered pose, slipped) in camera convention."""
+            sbox = st_data["lmfilter"].smooth_box(box, now)
+            seen68 = models.landmarks68(gray_n, box if by_points else sbox)
+            # turned so far that dlib's points left the face: its recogniser would align a wrong crop
+            slipped = by_points and getattr(models, "recogniser_kind", "") == "dlib" and not posemod.points_agree(seen68, box)
+            lm = st_data["lmfilter"](seen68, now)
+            raw = posemod.from_detector(box) if by_points else None
+            if raw is None:
+                raw = posemod.estimate(lm, w, h, shape3d=shape3d, neutral=neutral)
+            return lm, raw, st_data["filter"](raw, now) if raw is not None else None, slipped
+
+        def rest_row(lm, raw, filt):
+            """What `sweep.Rest` remembers of a frame, in the estimator's own angles."""
+            face = fr.gray[max(0, box.y):box.y + box.h, max(0, box.x):box.x + box.w]
+            return (now, filt.yaw, filt.pitch, None if by_points else posemod.ratios(lm, raw.roll).get("pitch"),
+                    measure(face, models.max_height).sharpness if face.size else None)
+
         if st_data["phase"] == "intro":
             ready = box is not None and light_state != "dark"
+            close = box is not None and box.w >= MIN_ENROLL_FACE_PX
+            if sweep_mode and ready and close:
+                if now - st_data.get("pose_t", now) > FILTER_GAP_S:
+                    st_data["lmfilter"].reset(); st_data["filter"].reset()
+                st_data["pose_t"] = now
+                lm, raw, filt, _slipped = head()
+                if raw is not None:
+                    rest.add(*rest_row(lm, raw, filt))
             intro_wait = 6.0 if st_data.get("main") else 5.0     # glasses sweep: time to put them on; main: time to read the intro
             st_data["intro_t0"] = st_data["intro_t0"] or now
             # IR↔RGB alignment while the user settles in (was a separate terminal step before the window)
@@ -877,7 +1044,7 @@ def guided_setup(st: Store, cap: Capture, models: Models, cams: dict, rec: dict,
                     from .engine.enroll import pair_offset
                     align_pairs.append(pair_offset(box, br, fr.gray.shape, fo.gray.shape))
             # sample the resting pose while the user looks at the camera during the countdown → neutral
-            if measure_neutral and ready and not st_data.get("main") and box.w >= MIN_ENROLL_FACE_PX:
+            if not sweep_mode and measure_neutral and ready and not st_data.get("main") and box.w >= MIN_ENROLL_FACE_PX:
                 sbox = st_data["lmfilter"].smooth_box(box, now)
                 lm68n = st_data["lmfilter"](models.landmarks68(gray_n, sbox), now)
                 rawn = posemod.from_detector(box) if by_points else None
@@ -889,7 +1056,7 @@ def guided_setup(st: Store, cap: Capture, models: Models, cams: dict, rec: dict,
                     # the raw nose pitch-ratio at rest → up-saturation test in _finalize_neutral
                     if not by_points:
                         st_data["neutral_ratio_samples"].append(posemod.ratios(lm68n, rawn.roll).get("pitch"))
-            if ready and not st_data.get("main"):
+            if ready and not st_data.get("main") and not sweep_mode:
                 st_data["ready_since"] = st_data["ready_since"] or now
                 if now - st_data["ready_since"] >= intro_wait:
                     _finalize_neutral()                          # re-centre the scan on the user's neutral
@@ -903,6 +1070,19 @@ def guided_setup(st: Store, cap: Capture, models: Models, cams: dict, rec: dict,
                          "manual_start": bool(st_data.get("main")),
                          "waited": now - st_data["intro_t0"],
                          "countdown": max(0.0, intro_wait - (now - st_data["ready_since"])) if st_data["ready_since"] else None})
+            if sweep_mode:
+                # pressing Start makes people look down, which can hide the face for a moment: a face
+                # seen well within the last two seconds is enough
+                st_data["can_start"] = bool(rest.rows) and now - rest.rows[-1][0] <= 2.0
+                if box is not None:
+                    light_ok = light_state != "dark"
+                else:                                            # a dark colour picture explains the missing face
+                    light_ok = False if primary == "rgb" and q.mean < cams["rgb_dark_threshold"] else None
+                base.update({"style": "sweep", "index": 0, "total": 3, "manual_start": True, "countdown": None, "condition": condition,
+                             "face": box is not None, "light_ok": light_ok,
+                             "close_enough": close if box is not None else None, "can_start": st_data["can_start"],
+                             "start_refused": now - st_data.get("refused_t", -9.0) < 2.0, "laps": 1 if condition else 2,
+                             "intro_text": CONDITION_INTRO.get(condition, "") if condition else SWEEP_INTRO})
             return base
 
         # pose (smoothed) at camera rate
@@ -913,17 +1093,23 @@ def guided_setup(st: Store, cap: Capture, models: Models, cams: dict, rec: dict,
             if now - st_data.get("pose_t", now) > FILTER_GAP_S:
                 st_data["lmfilter"].reset(); st_data["filter"].reset()
             st_data["pose_t"] = now
-            sbox = st_data["lmfilter"].smooth_box(box, now)
-            seen68 = models.landmarks68(gray_n, box if by_points else sbox)
-            # turned so far that dlib's points left the face: its recogniser would align a wrong crop
-            slipped = by_points and getattr(models, "recogniser_kind", "") == "dlib" and not posemod.points_agree(seen68, box)
-            lm68 = st_data["lmfilter"](seen68, now)
-            raw = posemod.from_detector(box) if by_points else None
-            if raw is None:
-                raw = posemod.estimate(lm68, w, h, shape3d=shape3d, neutral=neutral)
+            lm68, raw, filt, slipped = head()
             if raw is not None:
-                filt = st_data["filter"](raw, now)
-                if shape3d is not None:
+                if sweep_mode:
+                    row = rest_row(lm68, raw, filt)
+                    if st_data["i"] == 0:                        # move 1 is the second look at the resting pose
+                        rest.add(*row)
+                        if rest.correct() is not None:
+                            _rest_changed()
+                            # everything so far was judged against the wrong neutral
+                            caps[0].clear(); widths.clear(); st_data.update(hits=0, spans=None, rest_since=now)
+                    filt = posemod.Pose(filt.yaw - st_data["neutral"][0], filt.pitch - st_data["neutral"][1], filt.roll)
+                    span = posemod.face_span(lm68, filt.yaw)
+                    sharp = row[4]; rs = rest.value.get("sharp")
+                    # the measure the engine ranks frames by, on the face alone: well under this
+                    # camera's own resting sharpness is motion blur
+                    blurred = bool(sharp is not None and rs and sharp < BLUR_SHARE * rs)
+                elif shape3d is not None:
                     filt = posemod.Pose(filt.yaw - offset[0], filt.pitch - offset[1], filt.roll)
                 elif st_data["neutral"] is not None:             # fresh enrol: re-centre on the measured neutral
                     filt = posemod.Pose(filt.yaw - st_data["neutral"][0], filt.pitch - st_data["neutral"][1], filt.roll)
@@ -936,13 +1122,23 @@ def guided_setup(st: Store, cap: Capture, models: Models, cams: dict, rec: dict,
             # pose that waste is what made a hold take ~10 s. Mirrors usable_rows(): closer/away/
             # light poses aren't pose-filtered, so they keep sampling as before.
             _cue = poses[st_data["i"]][1]
-            capture_ok = (_cue not in cal.DIRECTIONAL_CUES
+            circling = sweep_mode and sweep is not None and _cue in sweep.index
+            if sweep_mode and st_data["i"] == 0 and pose_disp is not None and cal.pose_ok(pose_disp, (0.0, 0.0), pose_tol) and span:
+                st_data["spans"] = (st_data.get("spans") or [])[-60:] + [span]
+                rest.value["span"] = float(np.median(st_data["spans"]))
+            if circling:
+                sweep.sample_dt = st_data.get("job_dt", sweep.sample_dt)
+                sweep.feed(now, pose_disp, span if pose_disp is not None else None, blurred if pose_disp is not None else False, slipped)
+                want = sweep.wants(now, sampler.pending)
+            capture_ok = (want is not None) if circling else (_cue not in cal.DIRECTIONAL_CUES
                           or (pose_disp is not None and cal.pose_ok(pose_disp, poses[st_data["i"]][3], pose_tol)))
-            capture_ok = capture_ok and not slipped
             # capture embeddings for this pose in the worker process
             # pipeline: keep up to 2 jobs in flight so the worker never idles while the UI prepares
             # the next sample (the sample rate was ~1/s — mostly the per-sample frame IPC, not the
             # millisecond embed). Embeddings are unchanged, so recognition is unaffected.
+            if sweep_mode and not circling:                      # leaning counts once they lean; nothing blurred
+                capture_ok = capture_ok and pose_disp is not None and not blurred and bool(satisfied(pose_disp, _cue, face_w))
+            capture_ok = capture_ok and not slipped
             if capture_ok and (now - st_data["last_sample_t"]) * 1000 >= SAMPLE_EVERY_MS and sampler.pending < 2 and sampler.alive:
                 # no synthetic lighting variants: 3 extra embeddings per sample (~255 ms) quartered the
                 # sample rate and changed no decision (review A11); whitening learns from real samples
@@ -960,7 +1156,13 @@ def guided_setup(st: Store, cap: Capture, models: Models, cams: dict, rec: dict,
                         # halved the pass's sample rate, and whitening also learns from real samples
                         items.append((sp, brightness.embed_rgb(fo.rgb, fo.gray, sp, qo.mean), (box.x, box.y, box.w, box.h), qo.score(), False, False))
                 # the pose and light travel WITH the sample: tagged when it was taken, not when it drains
-                if sampler.submit(st_data["i"], (pose_disp, lights), items):
+                cell = st_data["i"]
+                if sweep_mode:                                   # (pose index, sweep ticket, what the row keeps)
+                    cell = (sweep.index[want], (want, sweep.lap, now, sweep.nose["angle"]), (sweep.lap, now)) if circling else (cell, None, (0, now))
+                if sampler.submit(cell, (pose_disp, lights), items):
+                    if circling:
+                        sweep.submitted(want, now)
+                    st_data.setdefault("job_t", deque()).append((now, max(1, sampler.pending)))
                     st_data["last_sample_t"] = now
                     st_data["submits"] = st_data.get("submits", 0) + 1
         if not sampler.alive:                                # the worker died (OOM, dlib crash): respawn once
@@ -971,16 +1173,28 @@ def guided_setup(st: Store, cap: Capture, models: Models, cams: dict, rec: dict,
                 except Exception:
                     pass
                 sampler = _Sampler(models)
+                st_data.pop("job_t", None)
+                if sweep is not None:
+                    sweep.worker_lost()
             else:
                 st_data["failed"] = "the face-processing worker stopped"; st_data["failed_kind"] = "worker"
                 finish()
                 return dict(st_data["done"])
-        for pose_i, tag, results in sampler.drain():
-            pose_at, lights = tag
-            for item in results:
-                sp, qq, emb = item[0], item[1], item[2]
-                aug = item[3] if len(item) > 3 else []
-                caps[pose_i][sp].append((qq, emb, aug, lights.get(sp, ""), pose_at))
+        _store(sampler.drain())
+        if face_w is None and sweep is not None:
+            sweep.lost()
+        if sweep_mode and sweep is not None and poses[st_data["i"]][1] in sweep.index:
+            event = sweep.tick(dt, face_w is not None)
+            if event == "done":
+                _end_sweep()
+                st_data["hits"] = 0; st_data["started"] = now; st_data["active"] = 0.0
+            snap = _sweep_snapshot(base, now, pose_disp, None, "sweep", face_w, sweep.progress, event is not None)
+            snap["small"] = box is not None and box.w < MIN_ENROLL_FACE_PX
+            snap["elapsed"] = sweep.active
+            if st_data["i"] >= len(poses):
+                finish()
+                snap.update(st_data["done"])
+            return snap
         label, cue, text, target = poses[st_data["i"]]
         ok = satisfied(pose_disp, cue, face_w)
         reach = cal.reach(pose_disp, target, pose_tol) if cue in cal.DIRECTIONAL_CUES else None
@@ -1016,7 +1230,10 @@ def guided_setup(st: Store, cap: Capture, models: Models, cams: dict, rec: dict,
                          "ring_done": [seg_idx[k] < cur for k in range(len(seg_idx))],
                          "ring_active": seg_idx.index(cur) if cur in seg_idx else None,
                          "hub_done": centre_i is not None and cur > centre_i})
-        if done or elapsed >= TIMEOUT or wall >= 3 * TIMEOUT:
+        ends = done or elapsed >= TIMEOUT or wall >= 3 * TIMEOUT
+        if sweep_mode:
+            _sweep_snapshot(base, now, pose_disp, ok, cue, face_w, progress, False)
+        if ends:
             if os.environ.get("WARD_ENROLL_DEBUG"):
                 gotc = {sp: len(cal.usable_rows(rows, target, cue, pose_tol)) for sp, rows in caps[st_data["i"]].items()}
                 print(f"[enroll] pose {label!r}: wall={wall:.1f}s active={elapsed:.1f}s "
@@ -1033,7 +1250,11 @@ def guided_setup(st: Store, cap: Capture, models: Models, cams: dict, rec: dict,
     def start_condition(name: str) -> None:
         """Second sweep in the SAME window (review C1): the user puts their glasses on and does the
         short condition poses; models carry `condition`, the owner's measured gate is untouched."""
-        nonlocal poses, caps, condition, sampler, seg_idx, ring_segs, centre_i
+        nonlocal poses, caps, condition, sampler, seg_idx, ring_segs, centre_i, sweep, rest
+        sweep, rest = None, sweepmod.Rest()                  # people sit differently after fetching their glasses
+        skip.clear(); st_data.pop("spans", None); st_data.pop("job_t", None); st_data["can_start"] = False
+        if sweep_mode:
+            widths.clear()
         st_data["main"] = {"done": st_data["done"], "result": st_data.get("result"), "added": st_data.get("added", 0)}
         condition, poses = name, list(cal.CONDITION_POSES)
         seg_idx, ring_segs, centre_i = _segment_map()        # else the ring lights the first sweep's segments
@@ -1049,20 +1270,23 @@ def guided_setup(st: Store, cap: Capture, models: Models, cams: dict, rec: dict,
 
     def finish():
         from .engine import calibration as cal
-        for pose_i, tag, results in sampler.close():    # samples still in flight belong to the last pass
-            pose_at, lights = tag
-            for item in results:
-                caps[pose_i][item[0]].append((item[1], item[2], item[3] if len(item) > 3 else [], lights.get(item[0], ""), pose_at))
+        _store(sampler.close())                          # samples still in flight belong to the last pass
         if align_pairs and not st_data.get("main"):
             from .engine.enroll import summarise_pairs
             st.calib.update(summarise_pairs(align_pairs))
+        def split(rows, pose):
+            """One pose's frames → (model, held out): the sweep's directions by lap, a held pose by time."""
+            if sweep_mode and pose[1] in sweepmod.CUE_ANGLE:
+                return sweepmod.split_laps(rows, SAMPLES_PER_POSE, hold_out=not condition)
+            return cal.select_rows(rows, pose[3], pose[1], SAMPLES_PER_POSE, pose_tol)
         added, dist_by, _extra = cal.build_from_captures(st, caps, poses, SAMPLES_PER_POSE, fuse,
-                                                         identity=identity, condition=condition, tol=pose_tol)
+                                                         identity=identity, condition=condition, tol=pose_tol, split=split)
         # a pose counts when ANY camera produced its model: in bright daylight the IR face can meter
         # dark while RGB carries — that is a good enrolment, not a failed one
-        missed = [poses[i][2] for i in range(len(poses))
-                  if all(cal.select_rows(rows, poses[i][3], poses[i][1], SAMPLES_PER_POSE, pose_tol) is None
-                         for rows in caps[i].values()) or not caps[i]]
+        kept = cal.drop_other_faces(caps, scale=float(getattr(st, "scale", 1.0) or 1.0)) if sweep_mode else caps
+        wanted = [i for i in range(len(poses)) if i not in skip]
+        lost_i = [i for i in wanted if not any(split(rows, poses[i]) for rows in kept[i].values())]
+        missed = [sweepmod.NAMES[poses[i][1]] if sweep_mode else poses[i][2] for i in lost_i]
         main = st_data.get("main")
         if main is not None:                                 # the condition sweep: the main result stands
             stopped = st_data.pop("failed", "")              # a failure here never costs the finished main enrolment
@@ -1076,18 +1300,26 @@ def guided_setup(st: Store, cap: Capture, models: Models, cams: dict, rec: dict,
                      f"With {condition}: {added} models" + (f" (no model for: {', '.join(missed)})" if missed else "") + ".")
             st_data["done"] = dict(main["done"], summary=main["done"]["summary"] + "\n" + extra, offer_glasses=False,
                                    headline=f"Enrolled {main['added'] + added} models · {condition} included")
+            if sweep_mode:
+                if added and commit is not None:
+                    try:
+                        commit({"result": None, "added": added, "failed": ""})      # models only: the gate stays the main sweep's
+                    except Exception:
+                        stopped = True
+                st_data["done"].update(headline="Your face is registered", extra={
+                    "condition": condition, "models": added, "missed": missed, "stopped": bool(stopped)})
             return
         res = cal.derive_from_holdout(dist_by)
         st_data["result"] = res
         st_data["added"] = added
         st_data["done_t"] = time.monotonic()
         failed = st_data.get("failed", "")
-        got_poses = len(poses) - len(missed)
+        got_poses = len(wanted) - len(missed)
         # a sweep that produced only a pose or two is not an enrolment: with --fresh, saving it
         # would replace a good enrolment with a weak one — require at least half the poses
-        ok = added > 0 and not failed and got_poses * 2 >= len(poses)
+        ok = added > 0 and not failed and got_poses * 2 >= len(wanted)
         if added > 0 and not ok and not failed:
-            failed = f"only {got_poses} of {len(poses)} poses produced a model"
+            failed = f"only {got_poses} of {len(wanted)} poses produced a model"
             st_data["failed"] = failed; st_data["failed_kind"] = "poses"
         st_data["done"] = {"phase": "done", "index": len(poses), "total": len(poses), "ok": ok,
                            "headline": ({"camera": "Camera lost — nothing saved", "worker": "Processing stopped — nothing saved",
@@ -1101,6 +1333,26 @@ def guided_setup(st: Store, cap: Capture, models: Models, cams: dict, rec: dict,
                 "\nYour camera sits low, so looking up couldn't be measured — "
                 f"skipped the up-ward pose(s) this time. Raising the laptop or sitting up a little lets them enrol.")
             st_data["done"]["up_saturated"] = up_saturated_info
+        if sweep_mode:
+            from collections import Counter
+            made = Counter(sp for i in wanted for sp, rows in kept[i].items() if split(rows, poses[i]))
+            st_data["done"].update({
+                "style": "sweep", "index": 3, "total": 3, "saved": False, "models": added if ok else 0,
+                "poses_saved": got_poses if ok else 0, "poses_total": len(wanted), "poses_got": got_poses, "failed_kind": st_data.get("failed_kind", ""), "missed": missed, "up_skipped": bool(skip),
+                "dark_ok": ok and made["ir"] * 2 >= len(wanted), "condition": condition,
+                "cameras": {sp: {"median": round(res.p50[sp], 3), "p95": round(res.p95[sp], 3),
+                                 "limit": None if condition or identity else round(res.gate[sp], 3), "checks": res.n[sp]}
+                            for sp in sorted(res.gate)}})
+            if ok:
+                st_data["done"]["headline"] = "Your face is registered"
+        if ok and commit is not None:
+            try:
+                commit({"result": res, "added": added, "failed": "", "up_saturated": up_saturated_info})
+                st_data["saved"] = st_data["done"]["saved"] = True
+            except Exception as e:
+                ok = False
+                st_data["failed"] = f"could not save: {e}"; st_data["failed_kind"] = "save"
+                st_data["done"].update({"ok": False, "headline": "Could not save", "summary": f"Saving failed: {e}", "failed_kind": "save", "error": str(e)})
         st_data["phase"] = "done"
         st_data["offer_glasses"] = not condition and ok
         st_data["done"]["offer_glasses"] = st_data["offer_glasses"]
@@ -1119,8 +1371,8 @@ def guided_setup(st: Store, cap: Capture, models: Models, cams: dict, rec: dict,
         if main is None:
             return None
         # cancelled during the optional glasses sweep: the finished main enrolment still stands
-        return {"result": main["result"], "added": main["added"], "failed": ""}
-    return {"result": st_data.get("result"), "added": st_data.get("added", 0), "failed": st_data.get("failed", ""),
+        return {"result": main["result"], "added": main["added"], "failed": "", "saved": st_data.get("saved", False)}
+    return {"saved": st_data.get("saved", False), "result": st_data.get("result"), "added": st_data.get("added", 0), "failed": st_data.get("failed", ""),
             "up_saturated": up_saturated_info}
 
 
@@ -1140,9 +1392,11 @@ def _target_display(target, sgn):
 
 
 DONE_AUTOCLOSE_S = 12.0
+BLUR_SHARE = 0.4                       # a face this much less sharp than at rest is motion-blurred
 FILTER_GAP_S = 0.3                     # a face missing longer than this starts the pose filters afresh
 KEY_GLASSES = "glasses"                # the done card's "I wear glasses" button
 CONDITION_INTRO = {"glasses": "Put your glasses on, then press Start", "headset": "Put your headset on, then press Start"}
+SWEEP_INTRO = "Look at the camera, turn your head slowly in a circle, then lean in and back.\nAbout half a minute; your password always works."
 MAIN_INTRO = "Copy the coach — match each pose it shows.\nAbout 15 seconds; your password always works."
 
 
@@ -1345,7 +1599,7 @@ def calibration_session(st, cap: Capture, models: Models, cams: dict, rec: dict,
             lines.append(f"{sp.upper()}  {res.n[sp]} measurements · median {res.p50[sp]:.2f} · p95 {res.p95[sp]:.2f} → gate {res.gate[sp]}"
                          + (f"\n      whitening threshold {res.w_threshold[sp]}" if sp in res.w_threshold else ""))
         lines += [f"⚠ {wn}" for wn in res.warnings]
-        state["done"] = {"phase": "done", "index": len(col.prompts), "total": len(col.prompts),
+        state["done"] = {"phase": "done", "index": len(col.prompts), "total": len(col.prompts), "ok": res.ok(),
                          "headline": "Thresholds set from your measurements." if res.ok() else "Not enough measurements — nothing changed.",
                          "summary": "\n".join(lines)}
         state["phase"] = "done"

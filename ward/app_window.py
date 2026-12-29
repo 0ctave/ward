@@ -17,7 +17,7 @@ import gi
 gi.require_version("Gtk", "4.0"); gi.require_version("Adw", "1")
 from gi.repository import Adw, GLib, Gtk  # noqa: E402
 
-from . import __version__, appdata, appui, attempts as att, health  # noqa: E402,F401
+from . import __version__, appdata, appui, attempts as att, enrolview, health  # noqa: E402,F401
 from .app import (  # noqa: E402,F401
     CAMERA_CMDS, CONDITIONS, ENROL, PROFILE_TEXT, child_env, describe_stats, setup_steps, ward_cmd, priv_cmd, strip_ansi,
 )
@@ -433,11 +433,11 @@ class App(Adw.Application):
         if getattr(self, "cam", None) is None:
             cw = appui.CalibrateWindow("ward", 640, 360)
             cw.root.remove(cw.body)
+            cw.app = True                                 # it can offer the unlock test: this window runs it
             cw.push_key = self._send_key                  # its buttons drive the privileged process
-            cw.preview.accent = appui._rgba(self.win)
             page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-            page.set_halign(Gtk.Align.CENTER)
             self.cam_title = Gtk.Label(xalign=0.5); self.cam_title.add_css_class("title-2"); self.cam_title.set_margin_top(12)
+            self.cam_title.set_visible(not getattr(self, "split", None))      # the newer shell has it in the header
             page.append(self.cam_title); page.append(cw.body)
             self.stack.add_named(page, "camera")
             self.cam = cw
@@ -451,49 +451,57 @@ class App(Adw.Application):
         self.stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
 
     def _coach_fade_in(self):
-        """A soft opacity ramp so the coach settles in instead of appearing hard (reduce-motion safe:
+        """A soft opacity ramp so the page settles in instead of appearing hard (reduce-motion safe:
         Adw.TimedAnimation snaps to the end value when gtk-enable-animations is off)."""
+        view = self.cam.view
         try:
-            self.cam.coach.set_opacity(0.0)
-            tgt = Adw.PropertyAnimationTarget.new(self.cam.coach, "opacity")
-            anim = Adw.TimedAnimation.new(self.cam.coach, 0.0, 1.0, 260, tgt)
+            view.set_opacity(0.0)
+            tgt = Adw.PropertyAnimationTarget.new(view, "opacity")
+            anim = Adw.TimedAnimation.new(view, 0.0, 1.0, 260, tgt)
             anim.set_easing(Adw.Easing.EASE_OUT_CUBIC)
             self.cam._fade = anim          # keep a ref so it isn't GC'd mid-animation
             anim.play()
         except Exception:
-            self.cam.coach.set_opacity(1.0)
+            view.set_opacity(1.0)
 
     def camera_session(self, argv):
         """Run `ward enroll|calibrate --stream-ui` with administrator rights and draw its
         window here: snapshots arrive on stdout, the buttons go back as key lines on stdin,
-        messages land in the console. One application, start to finish."""
+        messages land in the console. One application, start to finish. What each button and each
+        ending leads to is decided by enrolview.Session."""
         if self.runner.busy or getattr(self, "cam_proc", None) is not None:
-            self.console.write("… a command is still running\n"); return
-        from . import display as dispmod
+            self.console.write("… a command is still running\n")
+            self._toast("Ward is still busy with the last request. Try again in a moment")
+            self._cam_report(1); return
         cw = self._camera_page()
-        who = next((argv[i + 1] for i, a in enumerate(argv) if a == "--identity" and i + 1 < len(argv)), "")
+        self._cam_argv = list(argv)
+        ses = self._cam_ses = enrolview.Session()
+        self.cam_title.set_label(enrolview.page_title(argv))
+        cw._phase = None; cw._pending = False; cw.stage, cw.result = "card", None
         cond = next((argv[i + 1] for i, a in enumerate(argv) if a == "--add" and i + 1 < len(argv)), "")
-        self.cam_title.set_label("Calibrate" if argv[0] == "calibrate" else
-                                 (f"Add “{cond}”" if cond else "Register") + (f" · {who}" if who else ""))
-        cw._phase = None; cw._pending = False
-        cw._apply({"phase": "intro", "manual_start": False, "intro_text": "Approve the administrator prompt to start the camera"})
-        appui._set_pill(cw.pill_over, "Waiting for you to approve…", "")
-        self._back_page = self.stack.get_visible_child_name() or "people"
+        cw._apply({"phase": "intro", "waiting": True, "condition": cond, **({} if argv[0] == "calibrate" else {"style": "sweep"})})
+        here = self.stack.get_visible_child_name() or "people"
+        if here != "camera":                             # "Try again" starts from the camera page itself
+            self._back_page = here
         self._go("camera", Gtk.StackTransitionType.SLIDE_LEFT)   # drill-in slides left (also locks the nav)
-        self._coach_fade_in()                                    # the shield settles in, not a hard pop
+        self._cam_hold(True)
+        self._coach_fade_in()                                    # the page settles in, not a hard pop
         self.console.write(f"$ {'🔑 ' if not ROOT else ''}ward {' '.join(argv)}\n")
         appui._set_pill(self.console.state, "running", "accent")
         try:
             proc = subprocess.Popen(priv_cmd(argv + ["--stream-ui"]), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                     stderr=subprocess.PIPE, text=True, env=child_env(), bufsize=1)
         except OSError as e:
-            self.console.write(f"cannot start: {e}\n"); self._camera_done(1, False); return
+            self.console.write(f"cannot start: {e}\n"); self._camera_done(1, ses); return
         self.cam_proc = proc
-        state = {"seen": False, "pending": False}
+        from . import display as dispmod
+        state = {"pending": False}
 
         def apply(snap):
             state["pending"] = False
-            cw._apply(snap)
+            if ses is self._cam_ses and ses.stage in ("live", "closing") and not ses.left:
+                ses.snapshot(snap)
+                cw._apply(snap)
             return False
 
         rec = os.environ.get("WARD_UI_RECORD")           # diagnostic: tee the raw snapshot stream to disk
@@ -506,6 +514,7 @@ class App(Adw.Application):
                 rec_f = None
 
         def read_out():
+            last = None
             for line in proc.stdout:
                 if rec_f is not None:
                     try:
@@ -515,29 +524,62 @@ class App(Adw.Application):
                 snap = dispmod.decode_snapshot(line)
                 if not snap or snap.get("phase") == "closed":
                     continue
-                state["seen"] = True
-                if not state["pending"] or snap.get("phase") == "done":
+                if not state["pending"] or snap.get("phase") != last:      # drop frames, never a change of phase
                     state["pending"] = True
                     GLib.idle_add(apply, snap, priority=GLib.PRIORITY_HIGH_IDLE)
+                last = snap.get("phase")
 
         def read_err():
             for line in proc.stderr:
                 GLib.idle_add(self.console.write, strip_ansi(line))
             rc = proc.wait()
-            GLib.idle_add(self._camera_done, rc, state["seen"])
-        threading.Thread(target=read_out, daemon=True).start()
+            out.join(timeout=2.0)                        # its last picture says whether the face was saved
+            GLib.idle_add(self._camera_done, rc, ses)
+        out = threading.Thread(target=read_out, daemon=True); out.start()
         threading.Thread(target=read_err, daemon=True).start()
 
+    def _cam_hold(self, on):
+        """In a narrow window the page list replaces the page, and it is locked during a camera session:
+        keep this page in front and take the header's back arrow away (the wizard keeps it away too)."""
+        if getattr(self, "split", None):
+            self.split.set_show_content(True)
+            self._content_page.set_can_pop(not on)
+
     def _send_key(self, k):
-        proc = getattr(self, "cam_proc", None)
-        if proc is None:
-            if k in ("esc", "enter"):
+        """A button on the camera page (or a key name) was pressed."""
+        ses = getattr(self, "_cam_ses", None)
+        if ses is not None:
+            self._cam_do(ses.press(k))
+
+    def _cam_do(self, todo):
+        """Carry out what enrolview.Session answered."""
+        ses, cw = self._cam_ses, self.cam
+        for what in todo:
+            if what.startswith("send:"):
+                proc = getattr(self, "cam_proc", None)
+                try:
+                    if proc is not None:
+                        proc.stdin.write(what[5:] + "\n"); proc.stdin.flush()
+                except (BrokenPipeError, OSError, ValueError):
+                    pass                                 # it is ending already: _camera_done follows
+            elif what == "card":
+                cw.stage, cw.result = ses.view, ses.result
+                cw._apply(dict(ses.last, frame=None))
+            elif what == "test":
+                self.test_unlock(lambda rc, out, ses=ses: ses is self._cam_ses and self._cam_do(ses.tested(rc, out)))
+            elif what == "retry":
+                self.camera_session(self._cam_argv)
+            elif what == "leave":
+                self._cam_hold(getattr(self, "_back_page", "") == "setup")
                 self._go(getattr(self, "_back_page", "people"), Gtk.StackTransitionType.SLIDE_RIGHT)
-            return
-        try:
-            proc.stdin.write(k + "\n"); proc.stdin.flush()
-        except (BrokenPipeError, OSError):
-            proc.terminate()
+                self.refresh(people=ses.registered)
+                self._cam_report(ses.code)
+
+    def _cam_report(self, rc):
+        """Tell the setup wizard, if it asked for this camera session, how it ended: once, whatever happened."""
+        then, self._cam_then = getattr(self, "_cam_then", None), None
+        if then is not None:
+            then(rc)
 
     def _toast(self, text):
         """A transient banner over the whole window (survives page changes)."""
@@ -546,28 +588,15 @@ class App(Adw.Application):
         except Exception:
             pass
 
-    def _camera_done(self, rc, seen):
+    def _camera_done(self, rc, ses):
+        """The capture process ended and the camera is free."""
         self.cam_proc = None
-        # nav-lock is released by _on_page_changed when we switch back below; on the failed path that
-        # keeps the camera card up, it stays locked (correct — the flow is still on screen).
         if rc in (126, 127) and not ROOT:
             self.console.write("administrator authorisation was cancelled or refused\n")
-            self._toast("Administrator authorisation was cancelled")
-            self.console_btn.set_active(True)          # otherwise a polkit cancel left no visible trace
+            self._toast("Nothing was changed: the administrator prompt was closed")
         appui._set_pill(self.console.state, "done" if rc == 0 else f"exit {rc}", "ok" if rc == 0 else "warn")
-        then = getattr(self, "_cam_then", None)
-        if then is not None:                      # a wizard step drove the camera: go back to it and report
-            self._cam_then = None
-            self._go(getattr(self, "_back_page", "setup"), Gtk.StackTransitionType.SLIDE_RIGHT)
-            self.refresh(people=True)
-            then(rc)
-            return False
-        if rc == 0 or not seen:
-            self._go(getattr(self, "_back_page", "people"), Gtk.StackTransitionType.SLIDE_RIGHT)
-        else:                                     # it failed with the window up: keep the card, offer the way back
-            self.console_btn.set_active(True)
-            self.cam.btn_next.set_label("Back"); self.cam.btn_cancel.set_visible(False)
-        self.refresh(people=True)
+        if ses is self._cam_ses:
+            self._cam_do(ses.exited(rc))
         return False
 
     # ---- in-app setup wizard -------------------------------------------------
@@ -881,8 +910,18 @@ class App(Adw.Application):
         if not rows:
             self._row(g, "Nothing logged yet", "")
 
-    def test_unlock(self):
-        self.run_cmd(["auth", "-v"])
+    def test_unlock(self, on_done=None):
+        """One real attempt, logged like any other. With `on_done` (the finished card of the camera page)
+        the outcome goes there instead of opening the console: on_done(exit code or None, output)."""
+        if on_done is None:
+            return self.run_cmd(["auth", "-v"])
+
+        def done(rc, out):
+            if rc == 0:                                  # a failed read is written there by the runner itself
+                self.console.write(strip_ansi(out))
+            on_done(rc, strip_ansi(out))
+        if not self.runner.run(["auth", "-v"], capture=True, on_done=done):
+            on_done(None, "")
 
     def _queue_tune(self, key, value):
         """Record a Settings change instead of applying it immediately (collapses the per-toggle

@@ -321,10 +321,17 @@ class WindowStates(unittest.TestCase):
         except Exception as e:                                      # no display / no libadwaita
             raise unittest.SkipTest(f"GTK unavailable: {e}")
 
-    def test_pass_button_says_skip_and_dot_is_current(self):
+    def test_skip_is_offered_only_where_it_loses_nothing(self):
         self.w._apply({"phase": "run", "index": 2, "total": 8, "cue": "left", "progress": 0.3})
-        self.assertEqual(self.w.btn_next.get_label(), "Skip pass")
-        self.assertIn("fu-dot-now", self.w._dot_widgets[2].get_css_classes())
+        self.assertEqual((self.w.btn_next.get_label(), self.w.btn_next.get_visible()), ("Skip pose", True))
+        self.assertEqual(self.w.step.get_label(), "Step 3 of 8")
+        run = {"phase": "run", "style": "sweep", "index": 1, "total": 3, "move": 2, "lap": 1, "laps": 2, "cue": "sweep", "text": "Turn",
+               "state": "short", "ticks": [0.0] * 90, "nose": {"angle": 0.0, "reach": 1.0}}
+        self.w._apply(run); self.assertFalse(self.w.btn_next.get_visible())
+        list(self.w._keys.queue) and self.w._keys.queue.clear()
+        self.w._on_key(None, self.appui.Gdk.KEY_Return, 0, 0)
+        self.assertTrue(self.w._keys.empty())                       # Enter must not skip the circle
+        self.w._apply(dict(run, index=2, move=3, cue="closer")); self.assertEqual(self.w.btn_next.get_label(), "Skip leaning")
 
     LEFT = {"phase": "run", "index": 5, "total": 11, "cue": "left", "text": "Turn left", "target": (-28.0, 0.0),
             "progress": 0.0, "ring_segs": [[28.0, 0.0], [-28.0, 0.0]], "ring_done": [True, False], "ring_active": 1}
@@ -386,16 +393,29 @@ class WindowStates(unittest.TestCase):
                        "ok": False, "progress": 0.1, "box": (1, 1, 90, 90)})
         self.assertEqual(self.w.word.get_label(), "Turn")
 
+    def test_sweep_window_shows_the_state_the_capture_loop_judged(self):
+        import sweep_world
+        from ward import display, guide
+        _r, snaps, _s, _f = sweep_world.run(sweep_world.Wide(), commit=lambda r: None)
+        said = {}
+        for s in snaps:
+            self.w._apply(display.decode_snapshot(display.encode_snapshot(s)))
+            said.setdefault(s.get("state") or s.get("phase"), (self.w.headline if s.get("phase") == "done" else self.w.word).get_label())
+        self.assertEqual(said["far"], guide.TOO_FAR); self.assertEqual(said["lost_far"], guide.TOO_FAR)
+        self.assertEqual(said["done"], "Your face is registered")
+        self.assertEqual(self.w.medal.sweep["badge"], "ok")
+        self.assertIsNotNone(self.w.btn_glasses)
+
     def test_every_cue_has_a_word(self):
         for _l, cue, _t, _tg in cal.SETUP_POSES:
             self.assertIn(cue, self.appui.CalibrateWindow.CUE_WORD)
 
-    def test_done_pill_visible_after_a_pass_hid_it(self):
+    def test_done_card_after_a_pass(self):
         self.w._apply({"phase": "run", "index": 1, "total": 8, "cue": "up", "box": (1, 1, 80, 80), "progress": 0.2})
         self.w._apply({"phase": "done", "index": 8, "total": 8, "ok": True, "headline": "Enrolled", "summary": "x", "closing_in": 9})
-        self.assertTrue(self.w.pill_over.get_visible())
+        self.assertEqual((self.w.view.get_visible_child_name(), self.w.medal.sweep["badge"]), ("done", "ok"))
         self.w._apply({"phase": "done", "index": 8, "total": 8, "ok": False, "headline": "Nothing enrolled", "summary": "x"})
-        self.assertEqual(self.w.pill_over.get_label(), "Nothing saved")
+        self.assertEqual((self.w.headline.get_label(), self.w.medal.sweep["badge"]), ("Nothing was saved", "warn"))
 
 if __name__ == "__main__":
     unittest.main()

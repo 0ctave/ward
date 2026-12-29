@@ -1,0 +1,1 @@
+- a calibration that measured nothing no longer ends on a success card, and in a narrow app window the registration page is no longer hidden behind the page list

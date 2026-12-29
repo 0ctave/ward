@@ -1,0 +1,1 @@
+- `tools/dev.sh ring-lab` shows how far the camera can follow your head in each direction, and runs the real sweep as its third drawing; Copy settings includes the numbers
