@@ -7,6 +7,8 @@
 #   sudo tools/dev.sh lab --text      # run the working-tree lab in the terminal (needs cameras → root)
 #   sudo tools/dev.sh lab             # the GTK lab window
 #   sudo tools/dev.sh app             # the manager window
+#   tools/dev.sh ring-lab             # try the enrolment ring with your own head (no root; enrols nothing)
+#   tools/dev.sh ring-lab --demo      # the same without a camera
 #   ward … equivalents: any subcommand works, e.g. tools/dev.sh doctor
 #
 # It reuses the installed `ward` wrapper's GTK typelib env (so GUI commands work on NixOS); on other
@@ -16,7 +18,14 @@ here=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
 repo=$(dirname "$here")
 py=${WARD_GTK_PYTHON:-}
 
-if [ -z "${GI_TYPELIB_PATH:-}" ] && command -v ward >/dev/null 2>&1; then
+# A GNOME session exports a GI_TYPELIB_PATH of its own that has no GTK in it: look for GTK, not for the variable.
+has_gtk() {
+  local d; local IFS=:
+  for d in ${GI_TYPELIB_PATH:-}; do [ -e "$d/Gtk-4.0.typelib" ] && return 0; done
+  return 1
+}
+
+if ! has_gtk && command -v ward >/dev/null 2>&1; then
   wrapper=$(readlink -f "$(command -v ward)")
   env_src=$(mktemp)
   grep -v '^exec ' "$wrapper" > "$env_src" 2>/dev/null || true
@@ -41,8 +50,10 @@ case "$cmd" in
   test)
     if [ $# -gt 0 ]; then exec "$py" -m unittest discover -s "$repo/tests" -p "$1.py"; fi
     exec "$py" -m unittest discover -s "$repo/tests" ;;
+  ring-lab)
+    exec "$py" "$repo/tools/ring_lab.py" "$@" ;;
   "" | -h | --help)
-    echo "usage: tools/dev.sh {test [module] | <ward subcommand> [args]}"
+    echo "usage: tools/dev.sh {test [module] | ring-lab [--demo] | <ward subcommand> [args]}"
     echo "  tools/dev.sh test            # run the suite from this working tree"
     echo "  sudo tools/dev.sh lab --text # run the working-tree lab (cameras → root)"
     exit 0 ;;

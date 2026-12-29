@@ -1,0 +1,1 @@
+- enrolment no longer invites you to turn too far: the shield reaches its segment at the angle Ward wants, says "Good — hold…" the moment the pose counts, and if you turn past what the camera can follow it stays put and tells you to come back instead of jumping to the centre
