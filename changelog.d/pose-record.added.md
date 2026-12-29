@@ -1,0 +1,1 @@
+- `tools/dev.sh pose-record` saves how your face landmarks move while you turn your head (positions only, no pictures), so head-pose reading can be fixed on real data
