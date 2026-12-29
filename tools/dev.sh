@@ -7,6 +7,8 @@
 #   sudo tools/dev.sh lab --text      # run the working-tree lab in the terminal (needs cameras → root)
 #   sudo tools/dev.sh lab             # the GTK lab window
 #   sudo tools/dev.sh app             # the manager window
+#   tools/dev.sh ring-lab             # try the enrolment ring with your own head (no root; enrols nothing)
+#   tools/dev.sh ring-lab --demo      # the same without a camera
 #   ward … equivalents: any subcommand works, e.g. tools/dev.sh doctor
 #
 # It reuses the installed `ward` wrapper's GTK typelib env (so GUI commands work on NixOS); on other
@@ -41,8 +43,10 @@ case "$cmd" in
   test)
     if [ $# -gt 0 ]; then exec "$py" -m unittest discover -s "$repo/tests" -p "$1.py"; fi
     exec "$py" -m unittest discover -s "$repo/tests" ;;
+  ring-lab)
+    exec "$py" "$repo/tools/ring_lab.py" "$@" ;;
   "" | -h | --help)
-    echo "usage: tools/dev.sh {test [module] | <ward subcommand> [args]}"
+    echo "usage: tools/dev.sh {test [module] | ring-lab [--demo] | <ward subcommand> [args]}"
     echo "  tools/dev.sh test            # run the suite from this working tree"
     echo "  sudo tools/dev.sh lab --text # run the working-tree lab (cameras → root)"
     exit 0 ;;

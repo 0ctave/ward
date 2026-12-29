@@ -199,6 +199,22 @@ class GlassesSweep(unittest.TestCase):
         self.assertTrue(any(m.condition == "glasses" for m in st.models))
 
 
+class GlassesRing(unittest.TestCase):
+    def test_the_lit_segment_is_the_pose_asked_for_in_both_sweeps(self):
+        # the glasses sweep has its own, shorter pose list: the ring must be rebuilt from it
+        w = World()
+        w.keys_after_done = {1.0: ["glasses"], 2.0: ["enter"]}
+        _res, snaps, _st = run_setup(w, poses=cal.RING_POSES, style="ring")
+        runs = [s for s in snaps if s.get("phase") == "run" and "cue" in s]
+        glasses = runs[max(i for i, s in enumerate(runs) if s["cue"] == "away") + 1:]
+        self.assertEqual([c for c in ("centre", "down", "left", "right") if any(s["cue"] == c for s in glasses)],
+                         ["centre", "down", "left", "right"])
+        for s in runs:
+            lit = None if s["ring_active"] is None else tuple(s["ring_segs"][s["ring_active"]])
+            wanted = tuple(s["target"]) if s["cue"] in cal.DIRECTIONAL_CUES and any(s["target"]) else None
+            self.assertEqual(lit, wanted, s["cue"])
+
+
 class GlassesFailure(unittest.TestCase):
     def test_camera_lost_during_glasses_sweep_keeps_the_main_enrolment(self):
         import enroll_harness as H
@@ -250,6 +266,24 @@ class Tolerance(unittest.TestCase):
         self.assertTrue(cal.pose_ok((5.0, 0.0), (0.0, 0.0)))       # centre still accepts a level head
 
 
+class LostFace(unittest.TestCase):
+    def test_reach_is_sent_and_filters_restart_after_a_gap(self):
+        from unittest import mock
+        from ward.engine import pose as posemod
+
+        class Leaves(World):
+            def face(self, t):
+                return not 9.0 <= t < 10.0
+        with mock.patch.object(posemod.LandmarkFilter, "reset", autospec=True, side_effect=posemod.LandmarkFilter.reset) as reset:
+            _res, snaps, _st = run_setup(Leaves(), poses=cal.RING_POSES, style="ring")
+        self.assertEqual(reset.call_count, 2)                      # built once, restarted once
+        runs = [s for s in snaps if s.get("phase") == "run" and s["cue"] in cal.DIRECTIONAL_CUES]
+        self.assertTrue(any(s["pose"] is None and s["reach"] is None for s in runs))
+        for s in runs:
+            if s["pose"] is not None:
+                self.assertEqual(s["reach"] == "arrived", bool(s["ok"]))
+
+
 class WindowStates(unittest.TestCase):
     """The GTK side of the same states (skipped without GTK 4 + libadwaita)."""
 
@@ -267,28 +301,65 @@ class WindowStates(unittest.TestCase):
         self.assertEqual(self.w.btn_next.get_label(), "Skip pass")
         self.assertIn("fu-dot-now", self.w._dot_widgets[2].get_css_classes())
 
-    def test_arrow_is_coarse_and_coherent(self):
-        d = self.appui.cue_direction
-        self.assertEqual(d("left", (0.0, 0.0), (-28.0, 0.0)), "left")                   # go screen-left
-        self.assertEqual(d("left", (-42.0, 0.0), (-28.0, 0.0)), "right")                # clear overshoot (14° past): come back
-        self.assertEqual(d("left", (0.0, -9.0), (-28.0, 0.0)), "left")                  # natural tilt: no diagonal
-        self.assertEqual(d("left", (-28.0, 17.0), (-28.0, 0.0)), "down")                # main axis done, pitch far off
-        self.assertIsNone(d("left", (-27.0, 1.0), (-28.0, 0.0)))                         # there: no arrow
-        self.assertEqual(d("up", None, None), "up")                                      # no pose yet: the cue's own way
-        self.assertIsNone(d("closer", (0.0, 0.0), (0.0, 0.0)))
+    LEFT = {"phase": "run", "index": 5, "total": 11, "cue": "left", "text": "Turn left", "target": (-28.0, 0.0),
+            "progress": 0.0, "ring_segs": [[28.0, 0.0], [-28.0, 0.0]], "ring_done": [True, False], "ring_active": 1}
 
-    def test_arrow_does_not_flip_on_jitter(self):
-        import numpy as np
-        d = self.appui.cue_direction
-        rng = np.random.default_rng(0)
-        prev, seen = None, []
-        for k in range(200):                                  # approaching "left" with ±4° estimator noise
-            yaw = -28.0 * min(1.0, k / 120) + rng.normal(scale=4.0)
-            prev = d("left", (yaw, rng.normal(scale=4.0)), (-28.0, 0.0), prev)
-            seen.append(prev)
-        flips = sum(1 for a, b in zip(seen, seen[1:]) if a and b and a != b)
-        self.assertEqual(flips, 0)                            # never left↔right/up/down while approaching
-        self.assertNotIn("right", seen)
+    def _left(self, pose, **k):
+        """One frame, through the JSON route the manager app's embedded page uses."""
+        from ward import display
+        s = dict(self.LEFT, pose=pose, ok=cal.pose_ok(pose, (-28.0, 0.0)) if pose else None,
+                 reach=cal.reach(pose, (-28.0, 0.0)), box=(1, 1, 90, 90) if pose else None, **k)
+        self.w._apply(display.decode_snapshot(display.encode_snapshot(s)))
+
+    def _clocked(self):
+        from unittest import mock
+        t = [50.0]
+        p = mock.patch.object(self.appui.time, "monotonic", lambda: t[0]); p.start(); self.addCleanup(p.stop)
+        self.w._apply({"phase": "intro", "index": 0, "total": 11})       # resets the guide
+        self.w._pass_done_t = 0.0
+        return t
+
+    def test_lost_past_the_target_holds_the_shield_and_says_come_back(self):
+        from ward import guide
+        t = self._clocked()
+        for k in range(20):
+            t[0] += 0.03; self._left((-2.0 * k, 0.0))
+        for _ in range(20):
+            t[0] += 0.03; self._left(None)
+        self.assertEqual(self.w.word.get_label(), guide.TOO_FAR)
+        self.assertEqual((self.w.coach._tyaw, self.w.coach._tpitch), (-38.0, 0.0))    # held, not centred
+        self.assertEqual(self.w.coach.state, "lost_far")
+        self.assertIn(guide.TOO_FAR, self.w._said)                                    # announced too
+
+    def test_word_arrow_and_check_follow_the_capture_band(self):
+        from ward import guide
+        t = self._clocked()
+        for yaw, word in ((-15.9, "Turn left"), (-16.1, guide.HOLD), (-39.9, guide.HOLD), (-40.1, guide.TOO_FAR)):
+            t[0] += 1.0
+            self._left((yaw, 0.0)); t[0] += 0.03; self._left((yaw, 0.0))
+            self.assertEqual(self.w.word.get_label(), word, yaw)
+            self.assertEqual(self.w.coach.ok, cal.pose_ok((yaw, 0.0), (-28.0, 0.0)))
+
+    def test_skipped_camera_frame_leaves_the_coach_alone(self):
+        self._clocked()
+        self._left((-20.0, 0.0))
+        self.w._apply({"phase": "run", "index": 5, "total": 11, "camera_stalled": False})
+        self.assertEqual(self.w.coach._tyaw, -20.0)
+        self.assertIsNotNone(self.w.coach.ring)
+
+    def test_guided_style_demonstrates_the_target_when_the_face_is_lost(self):
+        t = self._clocked()
+        s = {k: v for k, v in self.LEFT.items() if not k.startswith("ring")}
+        self.w._apply(dict(s, pose=(-5.0, 0.0), ok=False, box=(1, 1, 90, 90)))
+        t[0] += 1.0; self.w._apply(dict(s, pose=None, box=None)); t[0] += 0.5; self.w._apply(dict(s, pose=None, box=None))
+        self.assertEqual(self.w.coach._tyaw, -28.0)
+        self.assertIsNone(self.w.coach.ring)
+
+    def test_session_without_a_target_is_not_judged_against_the_centre(self):
+        self._clocked()
+        self.w._apply({"phase": "measuring", "index": 5, "total": 7, "cue": "left", "text": "Turn", "pose": (0.0, 0.0, 0.0),
+                       "ok": False, "progress": 0.1, "box": (1, 1, 90, 90)})
+        self.assertEqual(self.w.word.get_label(), "Turn")
 
     def test_every_cue_has_a_word(self):
         for _l, cue, _t, _tg in cal.SETUP_POSES:

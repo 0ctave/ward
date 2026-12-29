@@ -710,10 +710,13 @@ def guided_setup(st: Store, cap: Capture, models: Models, cams: dict, rec: dict,
             up_saturated_info = {"ratio": round(float(_stored_nr["pitch"]), 3),
                                  "dropped": [p[1] for p in poses if p not in _kept]}
             poses = _kept
-    seg_idx = [i for i, p in enumerate(poses)
+    def _segment_map():
+        """(pose indices that are ring segments, their display targets, the hub's index) for `poses`."""
+        idx = [i for i, p in enumerate(poses)
                if p[1] in cal.DIRECTIONAL_CUES and tuple(_target_display(p[3], sgn)) != (0.0, 0.0)]
-    ring_segs = [list(_target_display(poses[i][3], sgn)) for i in seg_idx]
-    centre_i = next((i for i, p in enumerate(poses) if p[1] == "centre"), None)
+        return (idx, [list(_target_display(poses[i][3], sgn)) for i in idx],
+                next((i for i, p in enumerate(poses) if p[1] == "centre"), None))
+    seg_idx, ring_segs, centre_i = _segment_map()
     primary = "ir" if "ir" in cap.spectra else "rgb"
     others = [sp for sp in cap.spectra if sp != primary]
     models.preload_pose()
@@ -781,10 +784,7 @@ def guided_setup(st: Store, cap: Capture, models: Models, cams: dict, rec: dict,
                                          "dropped": [p[1] for p in poses if p not in kept]}
                     poses = kept
                     caps = {i: defaultdict(list) for i in range(len(poses))}
-                    seg_idx = [i for i, p in enumerate(poses)
-                               if p[1] in cal.DIRECTIONAL_CUES and tuple(_target_display(p[3], sgn)) != (0.0, 0.0)]
-                    ring_segs = [list(_target_display(poses[i][3], sgn)) for i in seg_idx]
-                    centre_i = next((i for i, p in enumerate(poses) if p[1] == "centre"), None)
+                    seg_idx, ring_segs, centre_i = _segment_map()
     NEEDN = need or cal.NEED_FRAMES
     NEED_S = min(cal.RING_NEED_SAMPLES if ring_mode else cal.NEED_SAMPLES, NEEDN)   # ring pools the gate over more poses, so each holds fewer; tests pass a small `need`
     TIMEOUT = timeout or cal.PASS_TIMEOUT_S
@@ -902,6 +902,10 @@ def guided_setup(st: Store, cap: Capture, models: Models, cams: dict, rec: dict,
         pose_disp = None; face_w = None
         if box is not None and box.w >= MIN_ENROLL_FACE_PX and light_state != "dark":
             face_w = int(box.w)
+            # after a gap the filters would blend the returning face with where it was lost
+            if now - st_data.get("pose_t", now) > FILTER_GAP_S:
+                st_data["lmfilter"].reset(); st_data["filter"].reset()
+            st_data["pose_t"] = now
             sbox = st_data["lmfilter"].smooth_box(box, now)
             lm68 = st_data["lmfilter"](models.landmarks68(gray_n, sbox), now)
             raw = posemod.estimate(lm68, w, h, shape3d=shape3d, neutral=neutral)
@@ -985,7 +989,8 @@ def guided_setup(st: Store, cap: Capture, models: Models, cams: dict, rec: dict,
         done = st_data["hits"] >= NEEDN and got >= NEED_S
         base.update({"phase": "run", "index": st_data["i"], "total": len(poses), "key": cue, "text": text,
                      "cue": cue, "pose": pose_disp, "target": _target_display(target, sgn), "progress": progress,
-                     "ok": ok, "hits": st_data["hits"], "need": NEEDN, "elapsed": elapsed,
+                     "ok": ok, "reach": cal.reach(pose_disp, target, pose_tol) if cue in cal.DIRECTIONAL_CUES else None,
+                     "hits": st_data["hits"], "need": NEEDN, "elapsed": elapsed,
                      "counted": (now - st_data["counted_t"]) < 0.25, "small": small})
         if ring_mode:
             cur = st_data["i"]
@@ -1010,9 +1015,10 @@ def guided_setup(st: Store, cap: Capture, models: Models, cams: dict, rec: dict,
     def start_condition(name: str) -> None:
         """Second sweep in the SAME window (review C1): the user puts their glasses on and does the
         short condition poses; models carry `condition`, the owner's measured gate is untouched."""
-        nonlocal poses, caps, condition, sampler
+        nonlocal poses, caps, condition, sampler, seg_idx, ring_segs, centre_i
         st_data["main"] = {"done": st_data["done"], "result": st_data.get("result"), "added": st_data.get("added", 0)}
         condition, poses = name, list(cal.CONDITION_POSES)
+        seg_idx, ring_segs, centre_i = _segment_map()        # else the ring lights the first sweep's segments
         caps = {i: defaultdict(list) for i in range(len(poses))}
         try:
             sampler.close(timeout=0.2)                       # the main sweep's worker (finish() closed it; be sure)
@@ -1116,6 +1122,7 @@ def _target_display(target, sgn):
 
 
 DONE_AUTOCLOSE_S = 12.0
+FILTER_GAP_S = 0.3                     # a face missing longer than this starts the pose filters afresh
 KEY_GLASSES = "glasses"                # the done card's "I wear glasses" button
 CONDITION_INTRO = {"glasses": "Put your glasses on, then press Start", "headset": "Put your headset on, then press Start"}
 MAIN_INTRO = "Copy the coach — match each pose it shows.\nAbout 15 seconds; your password always works."

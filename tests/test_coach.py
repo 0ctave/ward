@@ -87,8 +87,7 @@ class Coach(unittest.TestCase):
         import math
         W, H = 240, 300
         segs = [(0, 24), (28, 0), (0, -24), (-28, 0)]
-        hw = min(W, H) * 0.19
-        cx, cy, R = W * 0.5, H * 0.52, hw * 1.62
+        cx, cy, R, _head = coach.ring_geometry(W, H)
         ang = math.atan2(-segs[0][1], segs[0][0])          # the first segment's screen angle
         nx, ny = int(cx + math.cos(ang) * R), int(cy + math.sin(ang) * R)
 
@@ -104,6 +103,67 @@ class Coach(unittest.TestCase):
         done = green_at({"segs": segs, "done": [True, False, False, False], "active": None})
         todo = green_at({"segs": segs, "done": [False] * 4, "active": None})
         self.assertGreater(done, todo * 2 + 1000)
+
+    def _segs(self):
+        from ward.engine import calibration as cal
+        return [list(p[3]) for p in cal.RING_POSES if p[1] in cal.DIRECTIONAL_CUES and p[1] != "centre"]
+
+    def test_shield_reaches_every_segment_at_its_target(self):
+        import math
+        segs = self._segs()
+        W, H = 700, 393
+        _cx, _cy, R, head = coach.ring_geometry(W, H)
+        self.assertEqual(coach.ring_position(0.0, 0.0, segs), (0.0, 0.0))        # level head: centred
+        for y, p in segs:
+            place = coach.ring_position(y, p, segs)
+            self.assertAlmostEqual(math.hypot(*place), 1.0, places=6, msg=str((y, p)))
+            ox, oy = coach.ring_offset(place, R, head)
+            self.assertAlmostEqual(math.atan2(oy, ox), coach._seg_angle((y, p)), places=6)
+            k = head / 56.0
+            edge = max(math.hypot(ox + mx * k, oy + my * k) for mx, my in coach._OUTLINE)
+            self.assertAlmostEqual(edge, R, places=4)                            # its edge meets the ring
+            beyond = [math.hypot(*coach.ring_position(y * f, p * f, segs)) for f in (0.5, 1.0, 1.5, 3.0)]
+            self.assertEqual(beyond, sorted(beyond))
+            self.assertLessEqual(beyond[-1], 1.0 + coach.BEYOND)
+            self.assertGreater(beyond[2], 1.05)
+
+    def test_shield_moves_without_jumps(self):
+        # over the whole pose plane half a degree never moves the shield far, and which segment is
+        # active is not an input at all, so lighting the next one cannot move it
+        import math
+        segs = self._segs()
+        _cx, _cy, R, head = coach.ring_geometry(700, 393)
+
+        def at(y, p):
+            return coach.ring_offset(coach.ring_position(y, p, segs), R, head)
+        worst = 0.0
+        for y2 in range(-90, 91, 1):
+            for p2 in range(-60, 61, 3):
+                a, b = at(y2 / 2, p2 / 2), at(y2 / 2 + 0.5, p2 / 2)
+                worst = max(worst, math.hypot(a[0] - b[0], a[1] - b[1]))
+        self.assertLess(worst, 8.0)
+
+        def pixels(active):
+            ring = {"segs": segs, "done": [False] * 8, "active": active}
+            buf = bytes(_render(yaw=8, pitch=3, ring=ring, reduce_motion=True, state="aside").get_data())
+            cx, cy = 120, 156                                                     # the head's area only
+            return [buf[(yy * 240 + cx - 25) * 4:(yy * 240 + cx + 45) * 4] for yy in range(cy - 25, cy + 25)]
+        self.assertEqual(pixels(0), pixels(4))
+
+    def test_segments_never_overlap(self):
+        import math
+        segs = self._segs()
+        arcs = sorted((coach._seg_angle(s) % (2 * math.pi), coach.seg_half(segs, i)) for i, s in enumerate(segs))
+        for (a, ha), (b, hb) in zip(arcs, arcs[1:]):
+            self.assertLess(a + ha, b - hb)
+
+    def test_too_far_turns_the_arrow_amber(self):
+        def amber(state):
+            buf = _render(yaw=45, ring={"segs": [[28, 0], [-28, 0]], "done": [], "active": 0}, state=state).get_data()
+            return sum(1 for i in range(0, len(buf), 4) if buf[i + 2] > 200 and 130 < buf[i + 1] < 200 and buf[i] < 90)
+        self.assertGreater(amber("far"), 50)
+        self.assertGreater(amber("lost_far"), 50)
+        self.assertEqual(amber("short"), 0)
 
 
 if __name__ == "__main__":
