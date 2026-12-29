@@ -23,6 +23,12 @@ class Item:
     fix: list[str] | None = None    # e.g. ["emitter", "probe"]
     fix_label: str = ""
     detail: str = ""                # one more plain sentence: what it means, or what the fix does
+    state: str = ""                 # for code that must not read the words, e.g. "keyring:on"
+
+
+def keyring_state(items) -> str:
+    """on | slow (on, TPM-sealed) | off | first-login | no-module | unknown, from the items' own state."""
+    return next((i.state.partition(":")[2] for i in items if i.state.startswith("keyring:")), "unknown")
 
 
 @dataclass
@@ -244,17 +250,17 @@ def collect(user: str | None = None, cfg: dict | None = None, probe_cameras: boo
         sec.items.append(Item("fail", "The keyring no longer opens at login: its lines were commented out", ["keyring", "repair"], "Repair", "Even a password login leaves the keyring locked until this is repaired."))
     if ps.get("native") and ks["enrolled"] and ks.get("kind") == "tpm2" and kr.root_is_encrypted():
         sec.items.append(Item("warn", "Unlocking the keyring by face takes 2 to 4 seconds",
-                              ["keyring", "enable"], "Make it faster", "The TPM chip protects the password now. The key on your encrypted disk is instant, and survives firmware updates."))
+                              ["keyring", "enable"], "Make it faster", "The TPM chip protects the password now. The key on your encrypted disk is instant, and survives firmware updates.", "keyring:slow"))
     elif ps.get("native") and ks["enrolled"]:
-        sec.items.append(Item("ok", "A face login unlocks the keyring"))
+        sec.items.append(Item("ok", "A face login unlocks the keyring", state="keyring:on"))
     elif ks["enrolled"] is None:
-        sec.items.append(Item("info", "Whether a face login unlocks the keyring: needs root to check"))
+        sec.items.append(Item("info", "Whether a face login unlocks the keyring: needs root to check", state="keyring:unknown"))
     elif not ps.get("native"):
-        sec.items.append(Item("info", "Unlocking the keyring by face needs the native module (gcc and install.sh)"))
+        sec.items.append(Item("info", "Unlocking the keyring by face needs the native module (gcc and install.sh)", state="keyring:no-module"))
     elif cfg["behaviour"].get("skip_login"):
-        sec.items.append(Item("info", "The first login uses the password, which unlocks the keyring"))
+        sec.items.append(Item("info", "The first login uses the password, which unlocks the keyring", state="keyring:first-login"))
     else:
-        sec.items.append(Item("warn", "Unlock the keyring by face", ["keyring", "enable"], "Turn on", "After a face login, the keyring still asks for your password the first time an app needs it."))
+        sec.items.append(Item("warn", "Unlock the keyring by face", ["keyring", "enable"], "Turn on", "After a face login, the keyring still asks for your password the first time an app needs it.", "keyring:off"))
 
     # ---- resident engine (speed)
     try:

@@ -42,7 +42,7 @@ def _report(cams=("ir", "rgb"), keyring=("info", "keyring credential: state need
     cfg["security"].update(security)
     return {"user": "Alex", "profile": "A", "policy": "balanced", "calibrated": None, "attempts": {}, "root": False, "identities": [],
             "conditions": [], "pam": True, "rows": _rows(), "cfg": cfg, "daemon": {"installed": daemon, "active": daemon},
-            "sections": [health.Section("access", "Login, sudo, keyring", [health.Item(*keyring)])]}
+            "sections": [health.Section("access", "Login, sudo, keyring", [health.Item(*keyring[:2], state="keyring:" + (keyring[2] if keyring[2:] else "unknown"))])]}
 
 
 class _Mock(App):
@@ -146,7 +146,7 @@ def settings_open():
 
 
 def settings_ir_only():
-    return _open("settings", _report(cams=("ir",), keyring=("ok", "a face login unlocks the keyring"), daemon=False)).win
+    return _open("settings", _report(cams=("ir",), keyring=("ok", "a face login unlocks the keyring", "on"), daemon=False)).win
 
 
 def settings_off():

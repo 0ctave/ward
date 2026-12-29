@@ -33,7 +33,7 @@ def report(profile="A", known=True, ms=133, antispoof=True, pam=False, **over):
            "security": {"policy": "balanced", "policy_sudo": "strict", "policy_polkit": "strict"}}
     return {"user": "alex", "profile": profile, "embedder_ok": True, "cfg": cfg, "pam": pam, "shared_stack": True,
             "daemon": {"installed": True, "active": True}, "rows": [],
-            "sections": [Section("access", "Login", [Item("info", "keyring credential: state needs root")])], **over}
+            "sections": [Section("access", "Login", [Item("info", "keyring credential: state needs root", state="keyring:unknown")])], **over}
 
 
 class Page:

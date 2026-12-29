@@ -68,8 +68,8 @@ def report(rs, on=True, problems=True, enrolled=None, colour=True, photo=True, *
             sec("access", "Login, sudo and keyring", It("ok", "Face unlock is on for login, sudo and admin prompts") if on else
                 It("fail", "Face unlock is off", ["pam", "enable"], "Turn on"),
                 It("warn", "Unlock the keyring by face", ["keyring", "enable"], "Turn on",
-                   "After a face login, the keyring still asks for your password the first time an app needs it.") if problems else
-                It("ok", "A face login unlocks the keyring")),
+                   "After a face login, the keyring still asks for your password the first time an app needs it.", "keyring:off") if problems else
+                It("ok", "A face login unlocks the keyring", state="keyring:on")),
         ]}
 
 

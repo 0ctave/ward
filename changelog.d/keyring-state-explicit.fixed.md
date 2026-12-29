@@ -1,0 +1,1 @@
+- Settings and setup no longer guess the keyring state from the wording of a health check

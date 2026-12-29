@@ -8,6 +8,7 @@ the actions that make sense on this machine.
 """
 from __future__ import annotations
 
+from . import health
 from .app import setup_steps
 
 STAGES = ("Prepare", "Your face", "Turn on")
@@ -64,13 +65,8 @@ def keyring_state(report: dict) -> str:
     `report["native"]` False = the password could be stored, but would never reach the keyring."""
     if report.get("native") is False:
         return "unavailable"
-    item = next((i for s in report.get("sections", []) if s.key == "access" for i in s.items
-                 if "keyring" in i.text and "commented out" not in i.text), None)
-    if item is None or "needs root" in item.text:
-        return "unknown"
-    if item.level == "ok" or "sealed with the TPM" in item.text:
-        return "on"
-    return "unavailable" if "native module" in item.text else "off"
+    st = health.keyring_state(i for s in report.get("sections", []) if s.key == "access" for i in s.items)
+    return {"slow": "on", "first-login": "off", "no-module": "unavailable"}.get(st, st)
 
 
 class SetupFlow:

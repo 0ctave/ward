@@ -167,7 +167,7 @@ class TurnOn(unittest.TestCase):
         self.assertFalse(f.finish("keyring", 1, "that is not the current login password"))
         self.assertIn("not your login password", rows(f.view())["Unlock your keyring by face"][1])
         self.assertEqual(ids(f.view()), ["turn_on"])
-        item = [Section("access", "", [Item("ok", "a face login unlocks the keyring")])]
+        item = [Section("access", "", [Item("ok", "a face login unlocks the keyring", state="keyring:on")])]
         self.assertEqual(rows(self.flow(sections=item, pam=True).view())["Unlock your keyring by face"][3], "On")
         self.assertEqual(rows(self.flow(sections=item, pam=False).view())["Unlock your keyring by face"][3], "Ready")   # needs face unlock
         r = rows(self.flow(native=False).view())["Unlock your keyring by face"]                    # it would never reach the keyring

@@ -93,17 +93,22 @@ class Health(unittest.TestCase):
             fixes = [i.fix for s in rep["sections"] for i in s.items if i.fix and i.fix[0] == "emitter"]
             self.assertEqual({tuple(f) for f in fixes}, {tuple(want)} if want else set(), (unit, ms))
 
-    def test_settings_can_still_find_the_keyring_state(self):
-        """app_window._settings reads the keyring state out of these texts (see `ks` there)."""
+    def test_settings_and_setup_agree_with_the_real_keyring_state(self):
+        """From the health check to both pages, for every state: no page reads the sentences."""
         from unittest import mock
-        from ward.engine import keyring, pam
-        on = {"enabled": True, "native": True, "current": True, "howdy": False}
-        for enrolled, want in ((True, "ok"), (None, "needs root"), (False, "warn")):
-            with mock.patch.object(pam, "status", lambda: dict(on)), mock.patch.object(keyring, "disabled_keyring_lines", lambda: ["x"]), \
-                 mock.patch.object(keyring, "status", lambda u, e=enrolled: {"enrolled": e, "kind": "host"}):
+        from ward import appsettings, setupflow
+        from ward.engine import config, keyring, pam
+        cases = (("host", True, True, False, "on", "on"), ("tpm2", True, True, False, "on", "on"), ("", None, True, False, "unknown", "unknown"),
+                 ("", False, True, False, "off", "off"), ("", False, True, True, "unknown", "off"), ("", False, False, False, "unknown", "unavailable"))
+        for kind, enrolled, native, skip, settings, setup in cases:
+            cfg = config.load(); cfg["behaviour"]["skip_login"] = skip
+            with mock.patch.object(pam, "status", lambda: {"enabled": True, "native": native, "current": True, "howdy": False}), \
+                 mock.patch.object(keyring, "disabled_keyring_lines", lambda: ["x"]), mock.patch.object(keyring, "root_is_encrypted", lambda: True), \
+                 mock.patch.object(health.cfgmod, "load", lambda *a, **k: cfg), \
+                 mock.patch.object(keyring, "status", lambda u: {"enrolled": enrolled, "kind": kind}):
                 rep = health.collect(user="nobody-here")
-            its = [i for s in rep["sections"] if s.key == "access" for i in s.items if "keyring" in i.text and "commented out" not in i.text]
-            self.assertTrue(its); self.assertTrue(want == its[0].level or want in its[0].text, its[0])
+            items = [i for x in rep["sections"] if x.key == "access" for i in x.items]
+            self.assertEqual((appsettings.keyring_view(items)["state"], setupflow.keyring_state(rep)), (settings, setup), (kind, enrolled, native, skip))
 
 
 class Privileges(unittest.TestCase):

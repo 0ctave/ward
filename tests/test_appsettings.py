@@ -165,11 +165,9 @@ class Clicks(unittest.TestCase):
         self.assertFalse(s.readable({"security": {}, "behaviour": {}, "recognition": {}})); self.assertTrue(s.readable(cfg()))
 
     def test_keyring(self):
-        k = lambda level, text: s.keyring_view([Item("fail", "keyring PAM lines were commented out by an earlier experiment"), Item(level, text)])["state"]
-        self.assertEqual(k("ok", "a face login unlocks the keyring"), "on")
-        self.assertEqual(k("warn", "keyring password sealed with the TPM: 2–4 s per unlock"), "on")
-        self.assertEqual(k("info", "keyring credential: state needs root"), "unknown")
-        self.assertEqual(k("warn", "after a face login the keyring stays locked until first use"), "off")
+        k = lambda st: s.keyring_view([Item("fail", "keyring lines were commented out"), Item("info", "x", state="keyring:" + st)])["state"]
+        self.assertEqual([k(x) for x in ("on", "slow", "unknown", "first-login", "no-module", "off")],
+                         ["on", "on", "unknown", "unknown", "unknown", "off"])
         self.assertEqual(s.keyring_view([])["state"], "unknown")
 
     def test_every_change_is_accepted_by_ward_tune(self):

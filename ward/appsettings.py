@@ -19,6 +19,7 @@ import copy
 import time
 from dataclasses import dataclass, field
 
+from . import health
 from .engine import config as cfgmod, policy as polmod
 
 SUDO, POLKIT = "security.policy_sudo", "security.policy_polkit"
@@ -291,17 +292,15 @@ def everyday_view(cfg: dict) -> dict:
 
 def keyring_view(items) -> dict:
     """{'state': on|off|unknown, 'text'} from the health report's items about the keyring."""
-    it = next((i for i in items if "keyring" in i.text and "commented out" not in i.text), None)
+    st = health.keyring_state(items)
     text = "Keeps a sealed copy of your login password on this computer"
-    if it is None or "needs root" in it.text or "skip_login" in it.text:
-        return {"state": "unknown", "text": text}
-    if "native module" in it.text:                    # the password could be stored but never handed over
+    if st == "no-module":                             # the password could be stored but never handed over
         return {"state": "unknown", "text": "Needs Ward's own login module, which is not installed. Run the installer again."}
-    if "sealed with the TPM" in it.text:
+    if st == "slow":
         return {"state": "on", "text": "On, but adds 2 to 4 seconds to each login. Turn it on again to make it instant."}
-    if it.level == "ok":
+    if st == "on":
         return {"state": "on", "text": "On. " + text}
-    return {"state": "off", "text": text}
+    return {"state": "off" if st == "off" else "unknown", "text": text}
 
 
 # ---- saying what changed

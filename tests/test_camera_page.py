@@ -6,6 +6,7 @@ import sys
 import tempfile
 import time
 import unittest
+from types import SimpleNamespace
 from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -163,6 +164,42 @@ class CameraPage(unittest.TestCase):
         with mock.patch.object(self.a, "run_cmd", create=True) as r:
             self.a.test_unlock()
         r.assert_called_once_with(["auth", "-v"])
+
+
+class FromSetup(CameraPage):
+    """The setup wizard hands over to this page and gets it back, with both real."""
+    for _n in [n for n in dir(CameraPage) if n.startswith("test_")]:
+        locals()[_n] = None                                       # only the two below
+    del _n
+
+    def setUp(self):
+        super().setUp()
+        from tools import ui_gallery_setup as g
+        self.a = g.Page(g.report(), []); self.a.refresh = lambda people=False: None
+        self.cw = SimpleNamespace(headline=SimpleNamespace(get_label=lambda: "setup"))
+        self.a.start_setup_wizard()
+        self.flow = self.a._wiz
+        self.until(lambda: not self.a.runner.busy and not self.flow.running, "setup's own checks")
+        self.flow.status.pop("people", None); self.flow.got_people(0, [], ""); self.flow.stage = 1
+
+    def register(self):
+        self.a._wiz_register(); self.cw = self.a.cam
+        self.until(lambda: self.cw._phase == "intro" and self.cw.btn_next.get_sensitive(), "the intro")
+
+    def test_registered_then_turn_on(self):
+        self.register(); self.cw.btn_next.emit("clicked")
+        self.until(lambda: self.cw._phase == "done", "the finished card")
+        self.assertEqual((self.page(), self.flow.running), ("camera", "register"))
+        self.cw.btn_next.emit("clicked")
+        self.until(lambda: self.page() == "setup", "back in setup")
+        self.assertEqual((self.flow.running, self.flow.status["register"], self.flow.view()["stage"]), ("", "ok", 2))
+
+    def test_cancelled_then_again(self):
+        self.register(); self.cw.btn_cancel.emit("clicked")
+        self.until(lambda: self.page() == "setup", "back in setup")
+        self.assertEqual((self.flow.running, self.flow.view()["stage"]), ("", 1))
+        self.assertNotEqual(self.flow.status.get("register"), "ok")
+        self.test_registered_then_turn_on()
 
 
 if __name__ == "__main__":
