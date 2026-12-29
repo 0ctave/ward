@@ -9,6 +9,7 @@
 #   sudo tools/dev.sh app             # the manager window
 #   tools/dev.sh ring-lab             # try the enrolment ring with your own head (no root; enrols nothing)
 #   tools/dev.sh ring-lab --demo      # the same without a camera
+#   tools/dev.sh pose-record          # save how your landmarks move (positions, no pictures) to fix head-pose reading
 #   ward … equivalents: any subcommand works, e.g. tools/dev.sh doctor
 #
 # It reuses the installed `ward` wrapper's GTK typelib env (so GUI commands work on NixOS); on other
@@ -52,8 +53,10 @@ case "$cmd" in
     exec "$py" -m unittest discover -s "$repo/tests" ;;
   ring-lab)
     exec "$py" "$repo/tools/ring_lab.py" "$@" ;;
+  pose-record)
+    exec "$py" "$repo/tools/pose_record.py" "$@" ;;
   "" | -h | --help)
-    echo "usage: tools/dev.sh {test [module] | ring-lab [--demo] | <ward subcommand> [args]}"
+    echo "usage: tools/dev.sh {test [module] | ring-lab [--demo] | pose-record | <ward subcommand> [args]}"
     echo "  tools/dev.sh test            # run the suite from this working tree"
     echo "  sudo tools/dev.sh lab --text # run the working-tree lab (cameras → root)"
     exit 0 ;;
