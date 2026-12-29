@@ -19,10 +19,17 @@ prompt. Five pages:
 
 - **Overview** — an on/off switch for face unlock, a reliability verdict, a *Test unlock* button, and
   anything that needs fixing. On first run it leads with **Set up Ward → Start setup**.
-- **People** — you and anyone else who can unlock this login: register, re-enrol, add
-  glasses/headset conditions, remove.
+- **People** — pick yourself or anyone else who can unlock this login and see everything about them:
+  their looks (add one for glasses, a hat, a headset…), what Ward learned from unlocks, how often they
+  unlocked, and a button to delete it all. *Register again* also clears that person's added looks and
+  learned views; Ward asks first.
 - **Reliability** — success rate by light, service and person; why attempts failed; the recent log.
-- **Settings** — security policy, behaviour, keyring, the fast resident engine.
+- **Settings** — one question first, *How careful should Ward be?* (convenience, balanced, strict, each
+  described for the cameras you have), then the exceptions (*Always strict for administrator actions*,
+  *Choose for each place*) and the everyday switches. Every change saves at once and offers **Undo**; the
+  admin password is remembered for a few minutes. Picking a level never changes an exception, and
+  lowering `sudo` or system prompts below strict asks first. Programs not listed under *Choose for each
+  place* use the main level.
 - **Advanced** — the setup wizard, the lab, maintenance.
 
 Registering and calibrating happen **inside** the window — the camera view, the target ring and the

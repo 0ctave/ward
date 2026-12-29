@@ -11,17 +11,19 @@ import os
 import re
 import subprocess
 import threading
+import time
 from types import SimpleNamespace
 
 import gi
 gi.require_version("Gtk", "4.0"); gi.require_version("Adw", "1")
-from gi.repository import Adw, GLib, Gtk  # noqa: E402
+from gi.repository import Adw, Gio, GLib, Gtk  # noqa: E402
 
 from . import __version__, appdata, appui, attempts as att, health  # noqa: E402,F401
 from .app import (  # noqa: E402,F401
     CAMERA_CMDS, CONDITIONS, ENROL, PROFILE_TEXT, child_env, describe_stats, setup_steps, ward_cmd, priv_cmd, strip_ansi,
 )
 from .engine import config as cfgmod, pam as pammod, policy as polmod  # noqa: E402,F401
+from . import appsettings as sets, peopleview as pv  # noqa: E402
 
 ROOT = os.geteuid() == 0
 
@@ -320,6 +322,7 @@ class App(Adw.Application):
     def refresh(self, people=False):
         """Re-read status and log (unprivileged); with people=True also the face store."""
         def work():
+            began = time.monotonic()                     # reads can end out of order: see appsettings.Changes.report
             try:
                 rep = health.collect(probe_cameras=False)
             except Exception as e:
@@ -342,6 +345,7 @@ class App(Adw.Application):
                 rep["pam"] = bool(pammod.status()["enabled"])
             except Exception:
                 rep["pam"] = False
+            rep["began"] = began
             GLib.idle_add(self.render, rep)
         threading.Thread(target=work, daemon=True).start()
         if people:
@@ -705,20 +709,45 @@ class App(Adw.Application):
         dlg.connect("response", lambda d, r: _ok() if r == "ok" else None)
         dlg.present()
 
-    def ask_condition(self, who_label, cb):
-        dlg = message_dialog(self.win, f"Add a condition for {who_label}",
-                             "Put it on first (glasses, headset…), then start: a short four-pose sweep. The calibrated gate is never loosened.")
-        for c in CONDITIONS:
-            dlg.add_response(c, c.capitalize())
-        dlg.add_response("other", "Other…"); dlg.add_response("cancel", "Cancel")
+    def ask_condition(self, who_label, cb, have=()):
+        """Pick a look to add: `cb(name)` with a lowercase word. `have` = the looks already stored."""
+        dlg = message_dialog(self.win, f"Add a look for {who_label}",
+                             "Put it on first, then continue. The camera opens here for a short sweep of four poses. "
+                             "The usual look stays as it is.")
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        first, checks = None, {}
+        for c in (*CONDITIONS, ""):
+            b = Gtk.CheckButton(label=(c.capitalize() + (" (replaces the one stored)" if c in have else "")) if c else "Something else")
+            b.set_group(first) if first else None
+            first = first or b
+            checks[c] = b; box.append(b)
+        next((b for c, b in checks.items() if c not in have), first).set_active(True)      # one they do not have yet
+        entry = Gtk.Entry(placeholder_text="For example mask"); entry.set_visible(False)
+        entry.update_property([Gtk.AccessibleProperty.LABEL], ["Name of the look"])
+        box.append(entry)
+        hint = Gtk.Label(xalign=0, wrap=True); hint.add_css_class("fu-dim"); box.append(hint)
+        dlg.set_extra_child(box)
+        dlg.add_response("cancel", "Cancel"); dlg.add_response("ok", "Continue"); dlg.set_response_appearance("ok", RA.SUGGESTED)
+        dlg.set_default_response("ok"); dlg.set_close_response("cancel")
 
-        def on_resp(d, resp):
-            if resp == "other":
-                self.ask_text("Add a condition", "Name it", "e.g. mask", lambda c: cb(c.lower()),
-                              validate=lambda t: "" if re.fullmatch(r"[a-z][a-z0-9-]{0,23}", t.lower()) else "one lowercase word")
-            elif resp != "cancel":
-                cb(resp)
-        dlg.connect("response", on_resp); dlg.present()
+        def chosen():
+            return next((c for c, b in checks.items() if b.get_active()), "") or entry.get_text().strip().lower()
+
+        def check(*_):
+            other = checks[""].get_active(); t = entry.get_text().strip()
+            entry.set_visible(other)
+            why = pv.look_problem(t) if other and t else ""
+            note = why or ("This replaces the one stored." if other and t.lower() in have else "")
+            hint.set_label(note); hint.set_visible(bool(note)); dlg.set_response_enabled("ok", not other or bool(t and not why))
+
+        def other_toggled(b):
+            check()
+            if b.get_active():
+                entry.grab_focus()
+        entry.connect("changed", check); checks[""].connect("toggled", other_toggled); check()
+        entry.set_activates_default(True)
+        dlg.connect("response", lambda d, r: cb(chosen()) if r == "ok" and not pv.look_problem(chosen()) else None)
+        dlg.present()
 
     # ---- render
     def render(self, rep):
@@ -783,65 +812,153 @@ class App(Adw.Application):
         g.add(ex)
 
     def _people(self, rep):
-        p = self.pages["people"]; self._clear(p)
+        """Pick a person, see everything about them. Skipped when nothing it shows has changed, so a
+        background refresh never moves the keyboard focus."""
+        p = self.pages["people"]
         user = rep["user"]
-        if self.people is None:
-            g = self._group(p, "People who can unlock this login", "Face models are kept readable by root only.")
-            # register directly without first unlocking the list — enrolment reveals the list on finish
-            self._row(g, "Register my face", "set up your face in one guided window", "list-add-symbolic",
-                      "Register", lambda: self.run_cmd(ENROL, people=True), style="suggested-action")
-            self._row(g, "Show people", "asks for the administrator password", "changes-prevent-symbolic", "Show", self.load_people)
+        people = None if self.people is None else pv.roster(self.people, user)
+        uses = {x["identity"]: pv.unlocks(rep["rows"], x["identity"], user) for x in people or ()}
+        # the date is in the key because the page says "today"
+        key = repr((user, people, uses, getattr(self, "calibrated", ""), GLib.DateTime.new_now_local().format("%F")))
+        if self._groups.get(p) and getattr(self, "_people_key", None) == key:
             return
-        g = self._group(p, "People who can unlock this login",
-                        "Any registered face unlocks this account. Register only people you would give your password to.")
-        if not self.people:
-            self._row(g, "Nobody registered yet", "one guided window in your usual light (it also works in the dark with an IR camera)",
-                      "dialog-warning-symbolic", "Register my face", lambda: self.run_cmd(ENROL, people=True), style="suggested-action")
-        for x in self.people:
-            ident, name = x["identity"], x["name"]
-            cams = " · ".join(f"{sp.upper()} {n}" for sp, n in sorted(x["models"].items())) or "no models"
-            sub = [f"{cams} poses", f"registered {x['enrolled']}" if x["enrolled"] else "",
-                   f"last unlock {x['last_seen'][:16].replace('T', ' ')}" if x["last_seen"] else "no unlock yet",
-                   ("with " + ", ".join(x["conditions"])) if x["conditions"] else ""]
-            ex = Adw.ExpanderRow(title=GLib.markup_escape_text(name + (" (account owner)" if x["owner"] else "")),
-                                 subtitle=GLib.markup_escape_text(" · ".join(s for s in sub if s)))
-            ex.add_prefix(Gtk.Image.new_from_icon_name("avatar-default-symbolic"))
-            enrol = ENROL if x["owner"] else ["enroll", "--fresh", "--identity", ident]
+        self._people_key = key
+        focus = self.win.get_focus()
+        had_focus = focus is not None and focus.is_ancestor(p)
+        self._clear(p)
+        if people is None:
+            g = self._group(p, "Who can unlock this login", "Face data can only be read by an administrator.")
+            self._row(g, "See who is registered", "Asks for the administrator password", "changes-prevent-symbolic", "Show people",
+                      self._people_load, style="suggested-action")
+            # registering needs no list first: finishing it reveals the list
+            self._row(g, "Register my face", "One guided sweep, here in this window. It replaces what is stored for you.", "avatar-default-symbolic",
+                      "Register", lambda: self.confirm("Register your face?", "If you are already registered, this replaces your usual look, any added looks and "
+                                                       "everything learned from unlocks. Nothing is deleted if you stop before the end.", "Register",
+                                                       lambda: self._people_camera(ENROL), destructive=False))
+            return
+        if not people:
+            g = self._group(p, "")
+            empty = Adw.StatusPage(icon_name="avatar-default-symbolic", title="Nobody is registered yet",
+                                   description="Register your face in your usual light. It takes one guided sweep, here in this window, and your password always works too.")
+            b = self._button("Register my face", lambda: self._people_camera(ENROL)); b.add_css_class("pill"); b.set_halign(Gtk.Align.CENTER)
+            empty.set_child(b); g.add(empty)
+            return
+        g = self._group(p, "Who can unlock this login", "Anyone here can do everything you can on this account. Your password always works too.")
+        add = Gtk.Button(valign=Gtk.Align.CENTER); add.set_child(Adw.ButtonContent(icon_name="list-add-symbolic", label="Add a person…"))
+        add.add_css_class("flat"); add.connect("clicked", lambda *_: self._people_add(user, people)); g.set_header_suffix(add)
+        # FlowBox: wraps by itself, and brings arrow keys and a "selected" state for screen readers
+        flow = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.BROWSE, homogeneous=True, min_children_per_line=1, max_children_per_line=2,
+                           column_spacing=12, row_spacing=12)
+        flow.update_property([Gtk.AccessibleProperty.LABEL], ["People"])
+        picked = pv.pick(people, getattr(self, "_who", None))
+        for x in people:
+            flow.append(self._people_tile(x, uses[x["identity"]]))
+        g.add(flow)
 
-            def sub_row(title, subtitle, label, cb, style="flat"):
-                r = Adw.ActionRow(title=GLib.markup_escape_text(title), subtitle=GLib.markup_escape_text(subtitle))
-                r.add_suffix(self._button(label, cb, style)); ex.add_row(r)
-            sub_row("Register again", "replaces this person's face models with a fresh guided sweep", "Register again",
-                    lambda e=enrol: self.run_cmd(e, people=True))
-            for c in x["conditions"]:
-                sub_row(f"Condition: {c}", "extra models taken while wearing it", "Remove",
-                        lambda c=c, i=ident, n=name: self.confirm(f"Remove “{c}” for {n}?", "Those extra models are deleted; the rest stay.", "Remove",
-                                                                  lambda: self.run_cmd(["models", "--remove-condition", c, "--identity", i], people=True)))
-            sub_row("Add a condition", "glasses, headset… — a short sweep while wearing it", "Add…",
-                    lambda i=ident, n=name: self.ask_condition(n, lambda c: self.run_cmd(["enroll", "--add", c] + ([] if not i else ["--identity", i]), people=True)))
-            if x["learned"]:
-                sub_row("Learned models", f"{x['learned']} added automatically after confident unlocks", "Forget",
-                        lambda i=ident, n=name: self.confirm(f"Forget learned models for {n}?", "Only the models added automatically are deleted; registered ones stay.", "Forget",
-                                                             lambda: self.run_cmd(["models", "--forget-learned", "--identity", i], people=True)))
-            if not x["owner"]:
-                sub_row("Remove this person", "they can no longer unlock this login", "Remove",
-                        lambda i=ident, n=name: self.confirm(f"Remove {n}?", f"All of {n}'s face models are deleted. They can no longer unlock {user}'s account.", "Remove",
-                                                     lambda: self.run_cmd(["models", "--remove-identity", i], people=True)), style="destructive-action")
+        def show(x):
+            for i, y in enumerate(people):
+                flow.get_child_at_index(i)._tick.set_opacity(1 if y is x else 0)
+            for old in getattr(self, "_who_groups", ()):
+                p.remove(old); self._groups[p].remove(old)
+            before = len(self._groups[p])
+            self._person(p, x, people, uses[x["identity"]], user)
+            self._who_groups = self._groups[p][before:]
+        self._who_groups = []
+
+        def changed(_f):
+            sel = flow.get_selected_children()
+            if sel:
+                x = people[sel[0].get_index()]; self._who = x["identity"]; show(x)
+        child = flow.get_child_at_index(people.index(picked))
+        flow.select_child(child); show(picked)
+        flow.connect("selected-children-changed", changed)
+        if had_focus:
+            child.grab_focus()
+
+    def _people_tile(self, x, use):
+        box = Gtk.Box(spacing=12)
+        for side_ in ("top", "bottom", "start", "end"):
+            getattr(box, f"set_margin_{side_}")(12)
+        box.append(Adw.Avatar(size=48, text=x["name"], show_initials=True))
+        text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER, hexpand=True)
+        lines = pv.tile(x, use)
+        for line, cls in ((x["name"], "heading"), (lines[0], "caption"), (lines[1], "caption")):
+            lb = Gtk.Label(label=line, xalign=0, max_width_chars=16); lb.add_css_class(cls); text.append(lb)
+            if cls == "heading":                   # a long name must not force the tiles into one column
+                lb.set_ellipsize(3); lb.set_tooltip_text(line)                       # 3 = Pango END
             else:
-                sub_row("Delete all my face models", "face unlock stops working until you register again", "Delete",
-                        lambda: self.confirm("Delete your face models?", "Other people registered on this login are kept. Your password keeps working.", "Delete",
-                                             lambda: self.run_cmd(["models", "--remove-identity", ""], people=True)), style="destructive-action")
-            g.add(ex)
-        if self.people:
-            self._row(g, "Register another person", "a family member or a second look — same guided window, under their name",
-                      "list-add-symbolic", "Add…",
-                      lambda: self.ask_text("Register another person", f"They will be able to unlock {user}'s account. Sit them in front of the camera after Continue.",
-                                            "Name", lambda n: self.run_cmd(["enroll", "--identity", n], people=True),
-                                            validate=lambda t: appdata.valid_name(t, user) or ("already registered" if any(t == x["name"] for x in self.people) else "")),
-                      style="suggested-action")
-        g = self._group(p, "Thresholds")
-        self._row(g, "Recalibrate", f"calibrated {getattr(self, 'calibrated', '') or 'at registration'} · eight guided passes re-measure your real distances",
-                  "view-refresh-symbolic", "Calibrate", lambda: self.run_cmd(["calibrate"]))
+                lb.set_wrap(True)
+        box.append(text)
+        tick = Gtk.Image.new_from_icon_name("object-select-symbolic"); tick.set_opacity(0); box.append(tick)
+        child = Gtk.FlowBoxChild(child=box); child._tick = tick; child.add_css_class("fu-person")
+        child.update_property([Gtk.AccessibleProperty.LABEL], [", ".join((x["name"], *lines))])
+        return child
+
+    def _person(self, p, x, people, use, user):
+        """Everything about the selected person, below the tiles."""
+        ident, name = x["identity"], x["name"]
+        enrol = ENROL if x["owner"] else ["enroll", "--fresh", "--identity", ident]
+        if not x["models"] and not x["conditions"] and not x["learned"]:      # the owner, when only others are registered
+            g = self._group(p, f"{name} is not registered")
+            self._row(g, "Register your face" if x["owner"] else f"Register {name}", "One guided sweep, here in this window. Nobody else is affected.",
+                      "avatar-default-symbolic", "Register", lambda: self._people_camera(enrol), style="suggested-action")
+            return
+
+        def again():
+            if pv.also_cleared(x):
+                self.confirm(*pv.again_question(x), "Register again", lambda: self._people_camera(enrol))
+            else:
+                self._people_camera(enrol)
+        g = self._group(p, f"Looks Ward knows for {name}", f"If Ward misses {name} when something changes, add that look.")
+        r = self._row(g, "Usual look", pv.usual_look(x), "avatar-default-symbolic", "Register again", again)
+        r.set_subtitle_lines(0) if hasattr(r, "set_subtitle_lines") else None      # what is lost must never be cut off
+        for c in x["conditions"]:
+            self._row(g, f"With {c}", "Added on top of the usual look", "avatar-default-symbolic", "Remove",
+                      lambda c=c: self.confirm(f"Remove the look with {c}?", f"{name} may have to type the password when wearing it. The usual look stays.", "Remove",
+                                               lambda: self._quiet_cmd(["models", "--remove-condition", c, "--identity", ident], f"Look with {c} removed", people=True)))
+        if x["learned"]:
+            self._row(g, "Learned from unlocks", pv.views(x["learned"]), "document-open-recent-symbolic", "Forget",
+                      lambda: self.confirm(f"Forget what Ward learned about {name}?", "Only the views added automatically are deleted. The looks registered with the camera stay.", "Forget",
+                                           lambda: self._quiet_cmd(["models", "--forget-learned", "--identity", ident], "Learned views forgotten", people=True)))
+        self._row(g, "Add a look", "Glasses, a hat or a headset: a short sweep while wearing it", "list-add-symbolic", "Add…",
+                  lambda: self.ask_condition(name, lambda c: self._people_camera(["enroll", "--add", c] + (["--identity", ident] if ident else [])), x["conditions"]),
+                  style="suggested-action")
+        g = self._group(p, "Matching")
+        self._row(g, "Unlocks by face", pv.unlock_text(use))
+        owner = next((y["name"] for y in people if y["owner"]), user)
+        self._row(g, "How close a match must be", pv.matching(x, owner, getattr(self, "calibrated", "")), None,
+                  "Measure again" if x["owner"] else None, lambda: self._people_camera(["calibrate"]))
+        g = self._group(p, "Remove")
+        self._row(g, f"Delete {name}'s face data", pv.delete_text(x, people), None, "Delete",
+                  lambda: self.confirm(f"Delete {name}'s face data?", f"Every look stored for {name} is deleted, and what Ward learned from unlocks. " + pv.delete_text(x, people), "Delete",
+                                       lambda: self._quiet_cmd(["models", "--remove-identity", ident], f"{name}'s face data deleted", people=True)),
+                  style="destructive-action")
+
+    def _people_busy(self):
+        """True (and says so) while another command holds the runner: these start a camera or read the
+        store right now, so unlike a setting they do not wait in the queue."""
+        q = self._changes()
+        if not (self.runner.busy or getattr(self, "cam_proc", None) is not None or q.running or q.unsaved):
+            return False
+        self._toast("Ward is still busy with the last command. Try again in a moment.")
+        return True
+
+    def _people_load(self):
+        if not self._people_busy():
+            self.load_people()
+
+    def _people_camera(self, argv):
+        if not self._people_busy():
+            self.run_cmd(argv, people=True)
+
+    def _people_add(self, user, people):
+        taken = {x["name"].lower() for x in people}
+
+        def go(n):
+            self._who = n                          # show the new person once the sweep has saved them
+            self._people_camera(["enroll", "--identity", n])
+        self.ask_text("Add a person", f"They will be able to do everything {user} can on this account. Have them sit in front of the camera, then continue.",
+                      "Name", go, validate=lambda t: appdata.valid_name(t, user) or ("Already registered" if t.lower() in taken else ""))
 
     def _reliability(self, rep):
         p = self.pages["reliability"]; self._clear(p)
@@ -884,89 +1001,240 @@ class App(Adw.Application):
     def test_unlock(self):
         self.run_cmd(["auth", "-v"])
 
-    def _queue_tune(self, key, value):
-        """Record a Settings change instead of applying it immediately (collapses the per-toggle
-        admin-password storm). set_selected/set_active ran before these handlers were connected, so
-        only a real user change reaches here."""
-        self._pending[key] = value
-        n = len(self._pending)
-        self._pending_row.set_title(f"{n} unsaved change{'' if n == 1 else 's'}")
-        self._apply_btn.set_sensitive(True); self._discard_btn.set_sensitive(True)
+    # ---- settings: every change saves at once (see ward/appsettings.py for the logic)
+    def _changes(self):
+        if getattr(self, "_set_queue", None) is None:
+            self._set_queue = sets.Changes()
+            self._set_waiting = self._set_reload = self._set_people = False
+            self._set_toast = self._set_undo = None
+            for name, fn in (("settings-undo", self._settings_undo), ("settings-details", lambda: self.console_btn.set_active(True))):
+                a = Gio.SimpleAction.new(name, None); a.connect("activate", lambda *_, f=fn: f()); self.win.add_action(a)
+            self.win.connect("close-request", self._settings_closing)
+        return self._set_queue
+
+    def _queue_tune(self, changes, undo=False):
+        """Save `changes` ({tune key: value}) now, or right after the command that is running."""
+        self._settings_say(None)                   # an older Undo no longer matches what is on screen
+        self._changes().want(changes, undo)
+        self._apply_settings()
+        self._settings_show()
+
+    def _quiet_cmd(self, argv, text, stdin_text=None, people=False):
+        """A one-off privileged command that ends in a toast instead of opening the console."""
+        self._settings_say(None)
+        self._changes().add(argv, text, stdin_text, people); self._apply_settings()
 
     def _apply_settings(self):
-        if not self._pending:
+        """Start the next write, unless a command is running: then try again when it has ended."""
+        q = self._changes()
+        if q.running is not None or not q.unsaved:
             return
-        argv = ["tune"] + [f"{k}={v}" for k, v in self._pending.items()]
-        self._pending = {}
-        self.run_cmd(argv)                 # one pkexec; then_refresh re-renders this page
+        if self.runner.busy or getattr(self, "cam_proc", None) is not None:
+            if not self._set_waiting:
+                self._set_waiting = True
+                ticks = [0]
+
+                def again():
+                    if self.runner.busy or getattr(self, "cam_proc", None) is not None:
+                        ticks[0] += 1
+                        if ticks[0] == 4 and q.unsaved:                  # a second: long enough to say why
+                            self._settings_say("Another command is running. This is saved as soon as it ends.")
+                        return True
+                    self._set_waiting = False; self._apply_settings(); self._settings_show()
+                    return False
+                GLib.timeout_add(250, again)
+            return
+        job = q.next()
+        # capture=True: the console stays closed; its text is written there when the command ends
+        if not self.runner.run(job.argv, True, job.stdin, on_done=self._settings_done, capture=True):
+            self._settings_done(-1, "")
+
+    def _settings_done(self, rc, out):
+        q = self._changes()
+        job = q.done(rc)
+        self._set_reload = True                    # after a failure too: only the file says what is in force
+        if rc == 0:
+            self.console.write(strip_ansi(out))
+            if job.people and self.people is not None:
+                self.people = pv.without(self.people, job.argv); self._set_people = True
+                self._people(self.report)
+            # not with more clicks waiting: Undo would mix with them, and could land somewhere never chosen
+            can_undo = bool(job.changes) and not job.undo and not q.pending
+            self._set_undo = job.before if can_undo else None
+            self._settings_say(f"{job.text}. {'Put back' if job.undo else 'Saved'}." if job.changes else f"{job.text}.",
+                               ("Undo", "win.settings-undo") if can_undo else None)
+        else:
+            refused = rc in (126, 127) and not ROOT
+            self._set_people = self._set_people or (job.people and not refused)
+            self._settings_say("Not saved: the administrator prompt was cancelled or refused." if refused
+                               else "That did not work. The page shows what is set now.", None if refused else ("Details", "win.settings-details"))
+        self._apply_settings()                     # clicks made meanwhile
+        self._settings_show()
+        if q.running is None and self._set_reload:
+            people, self._set_reload, self._set_people = self._set_people, False, False
+            self.refresh(people=people)
+
+    def _settings_undo(self):
+        before, self._set_undo = self._set_undo, None
+        if before:
+            self._queue_tune(before, undo=True)
+
+    def _settings_say(self, text, button=None):
+        """One toast at a time, so Undo always belongs to the latest change. None = just clear it."""
+        self._changes()                            # sets the fields up
+        if self._set_toast is not None:
+            self._set_toast.dismiss()
+        self._set_toast = None
+        if text is None:
+            self._set_undo = None; return
+        t = Adw.Toast(title=GLib.markup_escape_text(text), timeout=8 if button else 5)
+        if button:
+            t.set_button_label(button[0]); t.set_action_name(button[1])
+
+        def gone(toast):
+            if self._set_toast is toast:
+                self._set_toast = None
+        t.connect("dismissed", gone)
+        self._set_toast = t; self.toast.add_toast(t)
+
+    def _settings_closing(self, *_):
+        q = self._changes()
+        if not q.unsaved:
+            return False
+        self.confirm("Quit before saving?", "Your last change is waiting for another command to end. It is lost if you quit now.", "Quit",
+                     lambda: self.win.destroy())
+        return True
+
+    def _settings_pick(self, changes):
+        """A click on a security control. Taking administrator actions below strict asks first; the
+        control goes back until it is confirmed."""
+        low = sets.lowered(self._changes().shown(), changes)
+        if not low:
+            return self._queue_tune(changes)
+        self._settings_show(); self._settings_ask(changes, low)
+
+    def _settings_ask(self, changes, low):
+        """Confirm a lighter check. Unlike confirm(), Enter means Cancel: the key that flipped the
+        switch must not also answer the question."""
+        cfg = self._changes().shown()
+        dlg = message_dialog(self.win, *sets.lower_question(low, cfg))
+        dlg.add_response("cancel", "Cancel"); dlg.add_response("ok", f"Use {sets.NAMES[sets.loosest(low)].lower()}")
+        dlg.set_response_appearance("ok", RA.DESTRUCTIVE)
+        dlg.set_default_response("cancel"); dlg.set_close_response("cancel")
+
+        def on_resp(_d, r):
+            if r != "ok":
+                return
+            again = sets.lower_again(self._changes().shown(), changes, low)
+            self._settings_ask(changes, again) if again else self._queue_tune(changes)
+        dlg.connect("response", on_resp); dlg.present()
 
     def _settings(self, rep):
-        p = self.pages["settings"]; self._clear(p)
-        cfg = rep["cfg"]
-        # Settings changes are collected and applied together (one `ward tune a=1 b=2 …`) so the page
-        # asks for the admin password ONCE, not once per toggle. The daemon/keyring rows below are
-        # single actions and stay immediate.
-        self._pending = {}
-        pg = self._group(p, "Unsaved changes", "Changes below are applied together in a single admin prompt.")
-        self._pending_row = Adw.ActionRow(title="No unsaved changes")
-        self._discard_btn = self._button("Discard", lambda: self._settings(self.report), style="flat")
-        self._apply_btn = self._button("Apply", self._apply_settings, style="suggested-action")
-        self._discard_btn.set_sensitive(False); self._apply_btn.set_sensitive(False)
-        self._pending_row.add_suffix(self._discard_btn); self._pending_row.add_suffix(self._apply_btn)
-        pg.add(self._pending_row)
-        g = self._group(p, "Security", "Presets only ever tighten the gate measured at registration.")
-        levels = list(polmod.LEVELS)
-        dd = Gtk.DropDown.new_from_strings(levels); dd.set_valign(Gtk.Align.CENTER)
-        if rep.get("policy") in levels:
-            dd.set_selected(levels.index(rep["policy"]))
-        dd.connect("notify::selected", lambda d, _p: self._queue_tune("policy", levels[d.get_selected()]))
-        self._row(g, "Policy", polmod.describe(rep.get("policy") or "balanced"), "security-high-symbolic", suffix=dd)
-        opts = ["", "convenience", "balanced", "strict", "off"]
-        names = ["Same as overall", "Convenience", "Balanced", "Strict", "Password only"]
-        for svc, key in (("sudo", "policy_sudo"), ("System prompts (polkit)", "policy_polkit"), ("Login screen", "policy_login"), ("Lock screen", "policy_unlock")):
-            cur = cfg.get("security", {}).get(key, "") or ""
-            d = Gtk.DropDown.new_from_strings(names); d.set_valign(Gtk.Align.CENTER)
-            d.set_selected(opts.index(cur) if cur in opts else 0)
-            d.connect("notify::selected", lambda d, _p, k=key: self._queue_tune(f"security.{k}", opts[d.get_selected()]))
-            self._row(g, svc, "", suffix=d)
-        g = self._group(p, "Behaviour")
-        b = cfg["behaviour"]
-
-        def switch(title, sub, key, val):
-            s = Gtk.Switch(active=bool(val)); s.set_valign(Gtk.Align.CENTER)
-            s.connect("notify::active", lambda w, _p: self._queue_tune(key, "true" if w.get_active() else "false"))
-            self._row(g, title, sub, suffix=s)
-        switch("First login uses the password", "keeps the keyring unlocking the classic way", "behaviour.skip_login", b.get("skip_login"))
-        switch("Face unlock on text consoles", "Ctrl+Alt+F3 logins", "behaviour.tty_login", b.get("tty_login"))
-        switch("Learn from unlocks", "add a model after a confident unlock in new conditions", "behaviour.learn", b.get("learn"))
-        notes = ["accept", "all", "off"]
-        d = Gtk.DropDown.new_from_strings(["After unlocks", "After every attempt", "Never"]); d.set_valign(Gtk.Align.CENTER)
-        d.set_selected(notes.index(b.get("notify")) if b.get("notify") in notes else 0)
-        d.connect("notify::selected", lambda d, _p: self._queue_tune("behaviour.notify", notes[d.get_selected()]))
-        self._row(g, "Desktop notification", "", suffix=d)
-        g = self._group(p, "Speed")
         ds = rep.get("daemon") or {"installed": False, "active": False}
-        if ds["installed"]:
-            sw = Gtk.Switch(active=bool(ds["active"])); sw.set_valign(Gtk.Align.CENTER)
-            sw.connect("notify::active", lambda w, _p: self.run_cmd(["daemon", "enable" if w.get_active() else "disable"]))
-            self._row(g, "Keep face unlock ready", "the face models stay loaded (~150 MB of memory) so an unlock starts about 1 s sooner", "power-profile-performance-symbolic", suffix=sw)
-        else:
-            self._row(g, "Keep face unlock ready", "not installed — run install.sh again", "power-profile-performance-symbolic")
-        g = self._group(p, "Keyring", "After a face login, unlock GNOME Keyring / KWallet with your password sealed by the encrypted disk or TPM.")
-        # the STATE item (enrolled / not / needs-root), not the "PAM lines were commented out" repair
-        # warning — which also contains "keyring" and otherwise latches this row onto the wrong item.
-        ks = next((it for s in rep["sections"] if s.key == "access" for it in s.items
-                   if "keyring" in it.text and "commented out" not in it.text), None)
-        known = ks is not None and "needs root" not in ks.text
-        enabled = bool(ks) and ks.level == "ok"
+        q = self._changes()
+        if getattr(self, "_set_read", None) is not rep["cfg"]:      # drawing an old report again is not news
+            self._set_read = rep["cfg"]; q.report(dict(rep["cfg"], _daemon=bool(ds["active"])), rep.get("began"))
+        self._settings_show()
 
-        def disable():
-            self.confirm("Disable keyring unlock?", "The sealed copy of your password is deleted.", "Disable", lambda: self.run_cmd(["keyring", "disable"]))
-        if not known or not enabled:
-            self._row(g, "Unlock the keyring by face", ks.text if ks else "", "dialog-password-symbolic", "Enable", self.keyring_enable)
-        if not known or enabled:
-            self._row(g, "Stop unlocking the keyring", "removes the sealed password", None if not known else "dialog-password-symbolic", "Disable",
-                      disable, style="destructive-action" if known else "flat")
+    def _settings_show(self):
+        """Bring the controls in line with the config plus whatever is being saved. The page is built
+        once and then updated in place, so a refresh keeps the focus and the open row."""
+        rep, cfg = self.report, self._changes().shown()
+        installed = bool((rep.get("daemon") or {}).get("installed"))
+        ok = sets.readable(cfg)
+        places = sets.places_view(cfg) if ok else []
+        layout = (ok, installed, tuple(r["id"] for r in places))
+        self._set_sync = True                      # these are our own set_active/set_selected calls, not clicks
+        try:
+            if getattr(self, "_set_layout", None) != layout:
+                self._settings_build(layout, places); self._set_layout = layout
+            if ok:
+                self._settings_fill(rep, cfg, places)
+        finally:
+            self._set_sync = False
+
+    def _settings_build(self, layout, places):
+        ok, installed, _ids = layout
+        p = self.pages["settings"]
+        old, focus = getattr(self, "_set_w", {}), self.win.get_focus()
+        focused = next((k for k, w in old.items() if focus is not None and (focus is w or focus.is_ancestor(w))), None)
+        was_open = "places" in old and old["places"].get_expanded()
+        self._clear(p)
+        w = self._set_w = {}; rows = self._set_rows = {}
+        if not ok:
+            g = self._group(p, "Settings")
+            self._row(g, "The settings file cannot be read", "Your password still works. Run the full diagnostic report on the Advanced page to see why.", "dialog-warning-symbolic")
+            return
+
+        def on(fn):                                # a real click only
+            return lambda *a: None if self._set_sync else fn(*a)
+
+        def switch(g, key, title, fn):
+            sw = Gtk.Switch(valign=Gtk.Align.CENTER); sw.connect("notify::active", on(lambda s, _p: fn(s.get_active())))
+            rows[key] = self._row(g, title, suffix=sw); rows[key].set_activatable_widget(sw); w[key] = sw
+
+        def drop(g, key, title, options, fn):
+            d = Gtk.DropDown.new_from_strings([label for _v, label in options]); d.set_valign(Gtk.Align.CENTER)
+            d.connect("notify::selected", on(lambda dd, _p: fn(options[dd.get_selected()][0])))
+            rows[key] = self._row(g, title, suffix=d); rows[key].set_activatable_widget(d); w[key] = d
+        now = self._changes().shown
+        g = w["levels"] = self._group(p, "How careful should Ward be?")
+        first = None
+        for v in sets.levels_view(now()):
+            c = Gtk.CheckButton(valign=Gtk.Align.CENTER)
+            c.set_group(first) if first else None
+            first = first or c
+            c.update_property([Gtk.AccessibleProperty.LABEL], [v["title"]])
+            c.connect("toggled", on(lambda b, lv=v["level"]: self._settings_pick(sets.pick_level(now(), lv)) if b.get_active() else None))
+            r = self._row(g, v["title"]); r.add_prefix(c); r.set_activatable_widget(c)
+            w[v["level"]] = c; rows[v["level"]] = r
+        g = self._group(p, "Exceptions")
+        switch(g, "admin", "Always strict for administrator actions", lambda a: self._settings_pick(sets.admin_set(now(), a)))
+        ex = w["places"] = rows["places"] = Adw.ExpanderRow(title="Choose for each place"); g.add(ex)
+        inside = SimpleNamespace(add=ex.add_row)
+        for r in places:
+            drop(inside, r["id"], r["title"], r["options"], lambda v, keys=r["keys"]: self._settings_pick({k: v for k in keys}))
+        ex.set_expanded(was_open)
+        g = self._group(p, "Everyday use")
+        switch(g, sets.SKIP, sets.SWITCH_TITLE[sets.SKIP], lambda a: self._queue_tune({sets.SKIP: str(a).lower()}))
+        b = w["keyring"] = self._button("Manage…", self._keyring_manage, style="")
+        rows["keyring"] = self._row(g, "Unlock saved passwords after a face login", suffix=b); rows["keyring"].set_activatable_widget(b)
+        if installed:
+            switch(g, sets.DAEMON, sets.SWITCH_TITLE[sets.DAEMON], lambda a: self._queue_tune({sets.DAEMON: str(a).lower()}))
+        else:
+            self._row(g, sets.SWITCH_TITLE[sets.DAEMON], "Not installed. Run the installer again to add it.")
+        switch(g, sets.LEARN, sets.SWITCH_TITLE[sets.LEARN], lambda a: self._queue_tune({sets.LEARN: str(a).lower()}))
+        drop(g, sets.NOTIFY, "Desktop notification", sets.NOTIFY_OPTIONS, lambda v: self._queue_tune({sets.NOTIFY: v}))
+        if focused in w:
+            w[focused].grab_focus()
+
+    def _settings_fill(self, rep, cfg, places):
+        w, rows = self._set_w, self._set_rows
+        q = self._changes(); waiting = bool(q.pending) and q.running is None
+
+        def text(key, sub):
+            rows[key].set_subtitle(GLib.markup_escape_text(sub))
+            rows[key].set_subtitle_lines(0) if hasattr(rows[key], "set_subtitle_lines") else None   # never cut a warning short
+
+        def select(key, i):
+            if w[key].get_selected() != i:
+                w[key].set_selected(i)
+        w["levels"].set_description(GLib.markup_escape_text(sets.levels_hint(cfg, waiting)))
+        for v in sets.levels_view(cfg):
+            w[v["level"]].set_active(v["active"]); text(v["level"], v["text"])
+            w[v["level"]].update_property([Gtk.AccessibleProperty.DESCRIPTION], [v["text"]])
+        a = sets.admin_view(cfg)
+        w["admin"].set_active(a["on"]); w["admin"].set_sensitive(a["sensitive"]); text("admin", a["text"])
+        text("places", sets.exceptions_text(cfg))
+        for r in places:
+            select(r["id"], r["selected"]); text(r["id"], r["text"])
+        for key, (_t, sub, val) in sets.everyday_view(cfg).items():
+            if key == sets.NOTIFY:
+                select(key, val)
+            elif key in w:
+                w[key].set_active(val); text(key, sub)
+        k = self._set_keyring = sets.keyring_view([it for s in rep["sections"] if s.key == "access" for it in s.items])
+        text("keyring", k["text"]); w["keyring"].set_label("Turn on…" if k["state"] == "off" else "Manage…")
 
     def _advanced(self, rep):
         p = self.pages["advanced"]; self._clear(p)
@@ -994,5 +1262,21 @@ class App(Adw.Application):
         self._row(g, "Show the config", "all settings and measured thresholds", "document-properties-symbolic", "Show", lambda: self.run_cmd(["tune"], then_refresh=False))
 
     def keyring_enable(self):
-        self.ask_text("Unlock the keyring by face", "Your login password is verified and stored sealed (encrypted disk / TPM). It is released only after a face accept.", "",
-                      lambda pw: self.run_cmd(["keyring", "enable", "--password-stdin"], stdin_text=pw), password=True)
+        self.ask_text("Unlock saved passwords after a face login",
+                      "Enter your login password. Ward checks it and keeps a sealed copy on this computer, used only after it recognises you.", "",
+                      lambda pw: self._quiet_cmd(["keyring", "enable", "--password-stdin"], "Saved passwords unlock after a face login", stdin_text=pw), password=True)
+
+    def _keyring_manage(self):
+        """On, off or (without root) unknown: when it is not known to be off, offer both ways."""
+        state = self._set_keyring["state"]
+        if state == "off":
+            return self.keyring_enable()
+        dlg = message_dialog(self.win, "Unlock saved passwords after a face login",
+                             ("This is on." if state == "on" else "Ward cannot see from here whether this is on.") +
+                             " Turning it off deletes the sealed copy of your login password. Your saved passwords are kept, and they ask for the login password again.")
+        dlg.add_response("cancel", "Cancel"); dlg.add_response("off", "Turn off"); dlg.add_response("on", "Turn on again…" if state == "on" else "Turn on…")
+        dlg.set_response_appearance("off", RA.DESTRUCTIVE)
+        dlg.set_default_response("cancel"); dlg.set_close_response("cancel")
+        dlg.connect("response", lambda d, r: self.keyring_enable() if r == "on" else
+                    self._quiet_cmd(["keyring", "disable"], "Sealed password deleted") if r == "off" else None)
+        dlg.present()

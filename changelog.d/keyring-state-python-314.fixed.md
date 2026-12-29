@@ -1,0 +1,1 @@
+- The app no longer reports the keyring unlock as off when it simply may not look (Python 3.14, not running as root).
