@@ -1,0 +1,1 @@
+- enrolment reads "look up" correctly on low laptop cameras (it could read as down) and no longer overstates how far you turned sideways, so the turns it asks for are about 1.5x wider and feel natural; frames where the face points slip off a far-turned face are never stored

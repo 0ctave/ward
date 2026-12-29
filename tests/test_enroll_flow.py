@@ -103,6 +103,31 @@ class UpSaturation(unittest.TestCase):
         self.assertIn("up", {s.get("cue") for s in snaps if s.get("phase") == "run"})
 
 
+class DetectorPoints(unittest.TestCase):
+    """The pose comes from the detector's five points (pose.from_detector), as on a real machine."""
+
+    def test_ring_completes_and_every_direction_is_captured(self):
+        w = World(); w.points = True; w.pitch_ratio = 0.27        # the old low-camera workaround must not fire
+        res, snaps, st = run_setup(w, poses=cal.RING_POSES[:-2], style="ring")
+        self.assertIsNone(res["up_saturated"])
+        self.assertEqual({m.label for m in st.models}, {p[0] for p in cal.RING_POSES[:-2]})
+        self.assertNotIn("pose_offset", st.calib)                 # that key belongs to the dlib-point estimators
+
+    def test_nothing_is_captured_once_dlib_loses_the_face(self):
+        class Wide(World):
+            points = True
+
+            def slipped(self, pose):
+                return abs(pose[0]) > 20
+        w = Wide(); w.points = True
+        poses = [cal.RING_POSES[0], cal.RING_POSES[1], cal.RING_POSES[7]]     # centre, right, down
+        res, snaps, st = run_setup(w, poses=poses, style="ring", timeout=3.0)
+        self.assertEqual({m.label for m in st.models}, {"R/centre", "R/s"})
+        held = [s for s in snaps if s.get("cue") == "right" and s.get("pose") and s["pose"][0] > 24]
+        self.assertTrue(held)
+        self.assertEqual({(s["ok"], s["reach"]) for s in held}, {(False, "far")})
+
+
 class Robustness(unittest.TestCase):
     def test_stepping_away_does_not_cost_poses(self):
         # A5: 40 s with no face during the first pass, then a cooperative user

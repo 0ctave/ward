@@ -703,7 +703,10 @@ def guided_setup(st: Store, cap: Capture, models: Models, cams: dict, rec: dict,
     # FRESH enrol has no stored neutral — it measures the ratio during the intro and drops them in
     # _finalize_neutral instead.
     up_saturated_info = None
-    _stored_nr = st.calib.get("neutral_ratios") or {}
+    # with the detector's own points (pose.from_detector) nothing stored from dlib's applies: the
+    # resting pose is measured in this window, and the up direction reads properly
+    by_points = getattr(models, "detector_kind", "") == "yunet"
+    _stored_nr = {} if by_points else st.calib.get("neutral_ratios") or {}
     if st.calib.get("shape3d") is None and cal.up_saturated(_stored_nr.get("pitch")):
         _kept = cal.without_up_poses(poses)
         if len(_kept) < len(poses):
@@ -747,8 +750,8 @@ def guided_setup(st: Store, cap: Capture, models: Models, cams: dict, rec: dict,
         if em is not None:
             em.close()
         raise GuiUnavailable("the setup window needs GTK 4 + libadwaita (python3-gi, gir1.2-adw-1); use --guided for the text flow")
-    shape3d = np.array(st.calib["shape3d"]) if st.calib.get("shape3d") else None
-    neutral = posemod.Neutral(st.calib["neutral_ratios"]) if st.calib.get("neutral_ratios") else None
+    shape3d = np.array(st.calib["shape3d"]) if st.calib.get("shape3d") and not by_points else None
+    neutral = posemod.Neutral(st.calib["neutral_ratios"]) if st.calib.get("neutral_ratios") and not by_points else None
     offset = tuple(st.calib.get("pose_offset") or (0.0, 0.0))
 
     # per pose: all captured (quality, emb, aug) per spectrum, and the baseline face width
@@ -772,7 +775,8 @@ def guided_setup(st: Store, cap: Capture, models: Models, cams: dict, rec: dict,
         if st_data["neutral"] is None and st_data["neutral_samples"]:
             ys = sorted(a for a, _ in st_data["neutral_samples"]); ps = sorted(b for _, b in st_data["neutral_samples"])
             st_data["neutral"] = (ys[len(ys) // 2], ps[len(ps) // 2])
-            st.calib["pose_offset"] = [round(st_data["neutral"][0], 1), round(st_data["neutral"][1], 1)]
+            if not by_points:                                # belongs to the dlib-point estimators that read it
+                st.calib["pose_offset"] = [round(st_data["neutral"][0], 1), round(st_data["neutral"][1], 1)]
             # Up-ratio saturation (see calibration.UP_SATURATION_RATIO): the resting nose-ratio just
             # measured leaves no headroom to look up on this camera, so drop the up-ward poses and
             # rebuild the segment maps from the shortened list (i is still 0 — the run hasn't started).
@@ -876,12 +880,15 @@ def guided_setup(st: Store, cap: Capture, models: Models, cams: dict, rec: dict,
             if measure_neutral and ready and not st_data.get("main") and box.w >= MIN_ENROLL_FACE_PX:
                 sbox = st_data["lmfilter"].smooth_box(box, now)
                 lm68n = st_data["lmfilter"](models.landmarks68(gray_n, sbox), now)
-                rawn = posemod.estimate(lm68n, w, h, shape3d=shape3d, neutral=neutral)
+                rawn = posemod.from_detector(box) if by_points else None
+                if rawn is None:
+                    rawn = posemod.estimate(lm68n, w, h, shape3d=shape3d, neutral=neutral)
                 if rawn is not None:
                     fn = st_data["filter"](rawn, now)
                     st_data["neutral_samples"].append((fn.yaw, fn.pitch))
                     # the raw nose pitch-ratio at rest → up-saturation test in _finalize_neutral
-                    st_data["neutral_ratio_samples"].append(posemod.ratios(lm68n, rawn.roll).get("pitch"))
+                    if not by_points:
+                        st_data["neutral_ratio_samples"].append(posemod.ratios(lm68n, rawn.roll).get("pitch"))
             if ready and not st_data.get("main"):
                 st_data["ready_since"] = st_data["ready_since"] or now
                 if now - st_data["ready_since"] >= intro_wait:
@@ -899,7 +906,7 @@ def guided_setup(st: Store, cap: Capture, models: Models, cams: dict, rec: dict,
             return base
 
         # pose (smoothed) at camera rate
-        pose_disp = None; face_w = None
+        pose_disp = None; face_w = None; slipped = False
         if box is not None and box.w >= MIN_ENROLL_FACE_PX and light_state != "dark":
             face_w = int(box.w)
             # after a gap the filters would blend the returning face with where it was lost
@@ -907,8 +914,13 @@ def guided_setup(st: Store, cap: Capture, models: Models, cams: dict, rec: dict,
                 st_data["lmfilter"].reset(); st_data["filter"].reset()
             st_data["pose_t"] = now
             sbox = st_data["lmfilter"].smooth_box(box, now)
-            lm68 = st_data["lmfilter"](models.landmarks68(gray_n, sbox), now)
-            raw = posemod.estimate(lm68, w, h, shape3d=shape3d, neutral=neutral)
+            seen68 = models.landmarks68(gray_n, box if by_points else sbox)
+            # turned so far that dlib's points left the face: its recogniser would align a wrong crop
+            slipped = by_points and getattr(models, "recogniser_kind", "") == "dlib" and not posemod.points_agree(seen68, box)
+            lm68 = st_data["lmfilter"](seen68, now)
+            raw = posemod.from_detector(box) if by_points else None
+            if raw is None:
+                raw = posemod.estimate(lm68, w, h, shape3d=shape3d, neutral=neutral)
             if raw is not None:
                 filt = st_data["filter"](raw, now)
                 if shape3d is not None:
@@ -926,6 +938,7 @@ def guided_setup(st: Store, cap: Capture, models: Models, cams: dict, rec: dict,
             _cue = poses[st_data["i"]][1]
             capture_ok = (_cue not in cal.DIRECTIONAL_CUES
                           or (pose_disp is not None and cal.pose_ok(pose_disp, poses[st_data["i"]][3], pose_tol)))
+            capture_ok = capture_ok and not slipped
             # capture embeddings for this pose in the worker process
             # pipeline: keep up to 2 jobs in flight so the worker never idles while the UI prepares
             # the next sample (the sample rate was ~1/s — mostly the per-sample frame IPC, not the
@@ -970,6 +983,11 @@ def guided_setup(st: Store, cap: Capture, models: Models, cams: dict, rec: dict,
                 caps[pose_i][sp].append((qq, emb, aug, lights.get(sp, ""), pose_at))
         label, cue, text, target = poses[st_data["i"]]
         ok = satisfied(pose_disp, cue, face_w)
+        reach = cal.reach(pose_disp, target, pose_tol) if cue in cal.DIRECTIONAL_CUES else None
+        if slipped:                                          # nothing is captured here, so say so
+            ok = False
+            if reach == "arrived" and tuple(target) != (0.0, 0.0):
+                reach = "far"
         if st_data["started"] is None:
             st_data["started"] = now
         if ok:
@@ -989,7 +1007,7 @@ def guided_setup(st: Store, cap: Capture, models: Models, cams: dict, rec: dict,
         done = st_data["hits"] >= NEEDN and got >= NEED_S
         base.update({"phase": "run", "index": st_data["i"], "total": len(poses), "key": cue, "text": text,
                      "cue": cue, "pose": pose_disp, "target": _target_display(target, sgn), "progress": progress,
-                     "ok": ok, "reach": cal.reach(pose_disp, target, pose_tol) if cue in cal.DIRECTIONAL_CUES else None,
+                     "ok": ok, "reach": reach,
                      "hits": st_data["hits"], "need": NEEDN, "elapsed": elapsed,
                      "counted": (now - st_data["counted_t"]) < 0.25, "small": small})
         if ring_mode:

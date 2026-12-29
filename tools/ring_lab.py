@@ -207,7 +207,7 @@ class Camera:
             self.lm.reset(); self.pf.reset()
         self.seen_t = now
         lm = self.lm(self.models.landmarks68(gray, self.lm.smooth_box(box, now)), now)
-        raw = self.posemod.estimate(lm, w, h)
+        raw = self.posemod.from_detector(box) or self.posemod.estimate(lm, w, h)
         if raw is None:
             return out
         p = self.pf(raw, now)
