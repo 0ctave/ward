@@ -308,7 +308,7 @@ def done_view(snap: dict, kind: str = "sweep", app: bool = True, stage: str = "c
             d.rows.append(("dialog-warning-symbolic", f"{name.capitalize()} were not added" if name.endswith("s") else f"The {name} was not added",
                            "What you registered before is safe. You can add them later on the People page.", None))
         else:
-            d.rows.append(("emblem-ok-symbolic", f"Also with {name}", f"Not saved: {_join(extra['missed'])}." if extra.get("missed") else
+            d.rows.append(("object-select-symbolic", f"Also with {name}", f"Not saved: {_join(extra['missed'])}." if extra.get("missed") else
                            f"{extra['models']} more views of your face", None))
     if snap.get("offer_glasses"):
         d.rows.insert(0, ("", "Do you also wear glasses?", "One more circle with them on", ("Add glasses", "glasses")))

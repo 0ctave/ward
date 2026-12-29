@@ -83,6 +83,10 @@ def _load_css() -> None:
     prov = Gtk.CssProvider()
     prov.load_from_data(CSS)
     Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), prov, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+    from .display import icon_dirs
+    icons = Gtk.IconTheme.get_for_display(Gdk.Display.get_default())
+    for d in icon_dirs(icons.get_search_path() or ()):
+        icons.add_search_path(d)
     _css_loaded = True
 
 
@@ -1520,7 +1524,7 @@ class CalibrateWindow(_Shell):
         self.check_title.set_label(title); self.check_text.set_label(text)
         self.check_icon.set_visible(level != "wait"); self.check_wait.set_visible(level == "wait")
         (self.check_wait.start if level == "wait" else self.check_wait.stop)()
-        self.check_icon.set_from_icon_name("emblem-ok-symbolic" if level == "ok" else "dialog-warning-symbolic")
+        self.check_icon.set_from_icon_name("object-select-symbolic" if level == "ok" else "dialog-warning-symbolic")
         for c, on in (("success", level == "ok"), ("warning", level == "warn")):
             (self.check_icon.add_css_class if on else self.check_icon.remove_css_class)(c)
         if v is not None:
@@ -1636,7 +1640,7 @@ class CalibrateWindow(_Shell):
         self.hint.set_label(text)
         self.hint_icon.set_visible(level in ("ok", "warn"))
         if level in ("ok", "warn"):
-            self.hint_icon.set_from_icon_name("emblem-ok-symbolic" if level == "ok" else "dialog-warning-symbolic")
+            self.hint_icon.set_from_icon_name("object-select-symbolic" if level == "ok" else "dialog-warning-symbolic")
         for c, on in (("success", level == "ok"), ("warning", level == "warn")):
             for w in (self.hint, self.hint_icon):
                 (w.add_css_class if on else w.remove_css_class)(c)

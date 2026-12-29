@@ -176,7 +176,7 @@ class Runner:
 
 
 def level_icon(level: str) -> str:
-    return {"ok": "emblem-ok-symbolic", "warn": "dialog-warning-symbolic", "fail": "dialog-error-symbolic"}.get(level, "dialog-information-symbolic")
+    return {"ok": "object-select-symbolic", "warn": "dialog-warning-symbolic", "fail": "dialog-error-symbolic"}.get(level, "dialog-information-symbolic")
 
 
 class App(Adw.Application):
@@ -189,7 +189,7 @@ class App(Adw.Application):
 
     # ---- window
     PAGES = (("overview", "Overview", "go-home-symbolic"), ("people", "People", "system-users-symbolic"),
-             ("reliability", "Reliability", "emblem-ok-symbolic"), ("settings", "Settings", "emblem-system-symbolic"),
+             ("reliability", "Reliability", "object-select-symbolic"), ("settings", "Settings", "emblem-system-symbolic"),
              ("advanced", "Advanced", "applications-engineering-symbolic"))
 
     def on_activate(self, *_):
@@ -870,7 +870,7 @@ class App(Adw.Application):
         if mark == "run":
             pre = Gtk.Spinner(); pre.set_size_request(16, 16); pre.start()
         else:
-            name, cls = {"ok": ("emblem-ok-symbolic", "success"), "warn": ("dialog-warning-symbolic", "warning"),
+            name, cls = {"ok": ("object-select-symbolic", "success"), "warn": ("dialog-warning-symbolic", "warning"),
                          "fail": ("dialog-error-symbolic", "error"), "info": ("dialog-information-symbolic", "dim-label"),
                          }.get(mark, ("content-loading-symbolic", "dim-label"))
             pre = Gtk.Image.new_from_icon_name(name); pre.add_css_class(cls)
@@ -1323,7 +1323,7 @@ class App(Adw.Application):
         found = history.causes(rows, cfg, now)
         g = self._group(p, "Why it failed", "Most common first." if len(found) > 1 else "")
         if not found:
-            self._row(g, "No failures", f"Nothing to fix in your last {history.count_of(len(rows), 'attempt')}.", "emblem-ok-symbolic")
+            self._row(g, "No failures", f"Nothing to fix in your last {history.count_of(len(rows), 'attempt')}.", "object-select-symbolic")
         for i, c in enumerate(found):
             ex = Adw.ExpanderRow(title=GLib.markup_escape_text(c.title), subtitle=GLib.markup_escape_text(c.subtitle))
             ex.add_prefix(Gtk.Image.new_from_icon_name("dialog-error-symbolic"))
@@ -1365,7 +1365,7 @@ class App(Adw.Application):
         for title, mine in history.by_day(rows[-self._attempts_shown:], now):
             g = self._group(p, title)
             for r in mine:
-                icon = "emblem-ok-symbolic" if r["accepted"] else "dialog-information-symbolic" if r["reason"] in history.reasons.NOT_TRIED else "dialog-error-symbolic"
+                icon = "object-select-symbolic" if r["accepted"] else "dialog-information-symbolic" if r["reason"] in history.reasons.NOT_TRIED else "dialog-error-symbolic"
                 row = self._row(g, *history.attempt_text(r), icon)
                 detail = history.readings(r)
                 if detail:
@@ -1647,7 +1647,7 @@ class App(Adw.Application):
                   lambda: self.run_cmd(["doctor"], then_refresh=False), style="")
         self._row(g, "All settings", "Every value Ward uses", "document-properties-symbolic", "Show",
                   lambda: self.run_cmd(["tune"], then_refresh=False), style="")
-        ex = self._adv_expander(g, "lab", "Lab and recording", "For testing unlock rules", "utilities-system-monitor-symbolic", opened)
+        ex = self._adv_expander(g, "lab", "Lab and recording", "For testing unlock rules", "media-record-symbolic", opened)
         frames = os.path.join(os.environ.get("WARD_ETC", "/etc/ward"), "lab", "frames")
         inside = SimpleNamespace(add=ex.add_row)
         self._row(inside, "Open the lab", "Live scores from the camera", None, "Open", lambda: self.run_cmd(["lab"], then_refresh=False), style="")

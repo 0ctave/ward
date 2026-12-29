@@ -307,7 +307,7 @@ class SetupFlow:
                     if self.unreadable else "Ward shows you how to turn your head, and learns what you look like.",
                     "end": [("register", "Register your face", True)]}
         if self.status.get("register") == "ok":
-            return {**v, "icon": "emblem-ok-symbolic", "tone": "success", "title": "Your face is registered",
+            return {**v, "icon": "object-select-symbolic", "tone": "success", "title": "Your face is registered",
                     "body": "Next, turn face unlock on.", "end": [("keep", "Continue", True)]}
         partial = self.face() == "partial"
         return {**v, "title": "Your face is already registered",
@@ -358,7 +358,7 @@ class SetupFlow:
                 }.get(self.status.get("test", ""), ("Test unlock", "One try, as when sudo asks for you", "todo", "", "test", "Test"))
         if self.running == "test":
             test = ("Test unlock", "Look at the camera", "run", "Testing…", "", "")
-        return {"stage": 3 if on else 2, "icon": "emblem-ok-symbolic", "tone": "success", "note": "Your password always works as well.",
+        return {"stage": 3 if on else 2, "icon": "object-select-symbolic", "tone": "success", "note": "Your password always works as well.",
                 "title": "Face unlock is on" if on else "Your face is registered",
                 "body": "Look at the camera when Ward asks for you." if on else
                 "Face unlock starts working once the system configuration turns it on." if power == "system" else "Face unlock is not on. Run setup again to turn it on.",

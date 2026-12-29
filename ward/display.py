@@ -57,6 +57,12 @@ def user_wayland_env() -> dict[str, str]:
     return env
 
 
+def icon_dirs(known=(), roots=("/run/current-system/sw/share", "/usr/local/share", "/usr/share")) -> list[str]:
+    """System icon folders GTK is not searching yet. sudo and pkexec drop XDG_DATA_DIRS, and on NixOS
+    that is the only thing pointing at the icon theme: as root most icons were missing."""
+    return [d for d in (os.path.join(r, "icons") for r in roots) if d not in known and os.path.isdir(d)]
+
+
 # ------------------------------------------------------------------ GTK ----
 class GtkDisplay:
     name = "gtk4-wayland"
