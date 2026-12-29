@@ -1,0 +1,1 @@
+- The app no longer says "no face enrolled" when it simply may not look at the face store (Python 3.14, not running as root).

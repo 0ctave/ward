@@ -183,8 +183,11 @@ def enrolled_key(user: str) -> str | None:
 def status(user: str) -> dict:
     p = cred_path(user)
     try:
-        enrolled: bool | None = p.exists()
-    except PermissionError:
+        os.stat(p)                           # not p.exists(): from Python 3.14 that says False when it may not look
+        enrolled: bool | None = True
+    except (FileNotFoundError, NotADirectoryError):
+        enrolled = False
+    except OSError:
         enrolled = None                      # the directory is 0700 root: unknown without root
     return {"file": str(p), "enrolled": enrolled, "tpm": has_tpm(), "encrypted_root": root_is_encrypted(),
             "systemd_creds": os.path.exists(CREDS_BIN), "recommended_key": choose_key(),

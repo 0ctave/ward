@@ -68,6 +68,9 @@ CSS = b"""
 .fu-dot { font-size: 10px; opacity: 0.35; }
 .fu-dot-now { font-size: 13px; opacity: 1; }
 .fu-pill.accent { }
+.fu-person { background-color: alpha(currentColor, 0.06); border-radius: 12px; padding: 0; }
+.fu-person:hover { background-color: alpha(currentColor, 0.09); }
+.fu-person:selected { background-color: alpha(@accent_bg_color, 0.14); box-shadow: inset 0 0 0 1px alpha(@accent_bg_color, 0.55); color: inherit; }
 """
 
 _css_loaded = False

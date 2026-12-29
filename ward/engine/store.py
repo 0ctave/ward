@@ -259,9 +259,11 @@ def load(user: str, recogniser: str | None = None, scale: float = 1.0) -> Store:
     p = path_for(user)
     want = recogniser or RECOGNISER
     st = Store(user=user, path=p, recogniser=want, scale=scale)
-    if not p.exists():
+    try:
+        text = p.read_text()                 # not p.exists() first: from Python 3.14 that says False when it may not look
+    except (FileNotFoundError, NotADirectoryError):
         return st
-    data = json.loads(p.read_text())
+    data = json.loads(text)
     if data.get("version") not in (2, 3, VERSION):
         raise StoreError(f"model store version {data.get('version')} not supported (expected {VERSION})")
     have = data.get("recogniser")

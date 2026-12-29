@@ -21,13 +21,20 @@ prompt. Five pages:
   `sudo`, admin prompts) with its last unlock, its last failure and why, and how many of your recent
   attempts worked, or that only your password works there; a *Test unlock* button; what would make it better; and every health check. On first
   run it leads with **Set up Ward → Start setup**.
-- **People** — you and anyone else who can unlock this login: register, re-enrol, add
-  glasses/headset conditions, remove.
+- **People** — pick yourself or anyone else who can unlock this login and see everything about them:
+  their looks (add one for glasses, a hat, a headset…), what Ward learned from unlocks, how often they
+  unlocked, and a button to delete it all. *Register again* also clears that person's added looks and
+  learned views; Ward asks first.
 - **Reliability** — your last 50 attempts at a glance; why some failed, most common first, with what
   helps, a button that fixes it when there is one, and when it happened; success by light and by place.
   **All attempts** lists each one by day. Times Ward did not look because a setting said so (a
   password-only place, the first login) are listed there but never counted as failures.
-- **Settings** — security policy, behaviour, keyring, the fast resident engine.
+- **Settings** — one question first, *How careful should Ward be?* (convenience, balanced, strict, each
+  described for the cameras you have), then the exceptions (*Always strict for administrator actions*,
+  *Choose for each place*) and the everyday switches. Every change saves at once and offers **Undo**; the
+  admin password is remembered for a few minutes. Picking a level never changes an exception, and
+  lowering `sudo` or system prompts below strict asks first. Programs not listed under *Choose for each
+  place* use the main level.
 - **Advanced** — the setup wizard, the lab, maintenance.
 
 Registering and calibrating happen **inside** the window — the camera view and the ring are drawn

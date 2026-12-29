@@ -1,0 +1,3 @@
+- People page: pick a person and see everything about them in one place (looks, learned views, unlock count, matching, delete). "Register again" now says, and asks, before clearing added looks and learned views.
+- Settings page: one question first, "How careful should Ward be?", described for the cameras this computer has. Every change saves at once with an Undo, instead of collecting changes behind an Apply button.
+- Settings page: lowering sudo or system prompts below strict asks first and names what it exposes. Picking a main level never changes a per-place exception.
