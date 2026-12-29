@@ -443,6 +443,25 @@ def pose_ok(pose, target, tol: float | None = None) -> bool:
     return abs(pose[0] - target[0]) <= ty and abs(pose[1] - target[1]) <= tp
 
 
+def reach(pose, target, tol: float | None = None) -> str | None:
+    """Where a display pose stands relative to its target, for everything the user is told:
+    "arrived" is exactly `pose_ok` (the capture band), so the words, the coach's arrow and what is
+    captured cannot disagree. Outside it: "short" (keep going), "far" (past the outer edge: come
+    back), "aside" (far enough, but off on the other axis). None without a pose."""
+    if pose is None:
+        return None
+    if pose_ok(pose, target, tol):
+        return "arrived"
+    over = under = False
+    for p, t, band in zip(pose, target, pose_tolerance(target, tol)):
+        if t:
+            past = (p - t) if t > 0 else (t - p)
+            over, under = over or past > band, under or past < -band
+    if over and pose[0] * target[0] + pose[1] * target[1] > target[0] ** 2 + target[1] ** 2:
+        return "far"
+    return "short" if under else "aside"
+
+
 def usable_rows(rows: list, target, cue: str, tol: float | None = None) -> list:
     """The frames that may enrol this pose: not dark, and (directional poses) within the arrival
     band (POSE_TOLERANCE_DEG, or `tol`) of the target when a pose was measured. Arrival order kept."""

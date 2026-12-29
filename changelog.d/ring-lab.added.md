@@ -1,0 +1,1 @@
+- `tools/dev.sh ring-lab` tries four enrolment-ring concepts live with your own head (`--demo` needs no camera); it enrols and saves nothing

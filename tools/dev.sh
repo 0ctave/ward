@@ -9,6 +9,8 @@
 #   sudo tools/dev.sh lab             # the GTK lab window
 #   sudo tools/dev.sh enroll --fresh  # register against the working-tree enrol/calibrate
 #   sudo tools/dev.sh app             # the manager window
+#   tools/dev.sh ring-lab             # try the enrolment ring with your own head (no root; enrols nothing)
+#   tools/dev.sh ring-lab --demo      # the same without a camera
 #
 #   sudo tools/dev.sh daemon          # ★ serve REAL unlocks (sudo / polkit / lock screen) from this
 #                                     #   working tree: stops the installed ward.service, runs this
@@ -75,8 +77,10 @@ case "$cmd" in
     echo "dev.sh: serving real unlocks from $repo — Ctrl+C to stop and restore"
     "$py" -m ward daemon run
     exit 0 ;;
+  ring-lab)
+    exec "$py" "$repo/tools/ring_lab.py" "$@" ;;
   "" | -h | --help)
-    echo "usage: tools/dev.sh {test [module] | daemon | <ward subcommand> [args]}"
+    echo "usage: tools/dev.sh {test [module] | daemon | ring-lab [--demo] | <ward subcommand> [args]}"
     echo "  tools/dev.sh test            # run the suite from this working tree"
     echo "  sudo tools/dev.sh lab --text # run the working-tree lab (cameras → root)"
     echo "  sudo tools/dev.sh daemon     # serve REAL unlocks from this working tree"

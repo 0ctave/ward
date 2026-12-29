@@ -31,8 +31,8 @@ gi.require_version("Adw", "1")
 import cairo  # noqa: E402  (pycairo, part of python3-gi's dependencies)
 from gi.repository import Adw, Gdk, GLib, Gtk, Pango  # noqa: E402
 
-from . import coach as coachmod  # noqa: E402
-from .engine import pose as posemod  # noqa: E402
+from . import coach as coachmod, guide as guidemod  # noqa: E402
+from .engine import calibration as calmod, pose as posemod  # noqa: E402
 
 KEY_ENTER, KEY_ESC, KEY_Q = "enter", "esc", "q"
 
@@ -231,6 +231,10 @@ class CoachView(Gtk.DrawingArea):
         self.progress = 0.0
         self.ok = False
         self.ring = None             # merged scan: {segs, done, active}; else a demonstrated pose
+        self.state = None            # the guide's verdict (guide.PoseGuide), for the arrow and the dimmed head
+        self.ease = 1.0              # follow speed multiplier (the ring lab's smoothing slider)
+        self.gain = 1.0              # ring travel multiplier (the ring lab's travel slider)
+        self._zoom = 1.0             # head size: 1 = portrait, 0 = the ring scan's; eased between the two
         self.lean_scale = None       # live face-width ratio for the depth (lean) passes
         self._pops = []              # [(seg_index, t)] recent segment-complete pops
         self._prev_done = []
@@ -244,7 +248,7 @@ class CoachView(Gtk.DrawingArea):
         return time.monotonic() - self._t0
 
     def set_pose(self, yaw, pitch, cue="centre", progress: float = 0.0, ok: bool = False, ring=None,
-                 lean_scale=None) -> None:
+                 lean_scale=None, state: str | None = None) -> None:
         # the head springs toward the live head estimate (dead-banded against ±2° jitter so it's steady
         # when still, snappy on real moves); cue/progress/ok/ring are immediate. lean_scale (the live
         # face-width ratio) is low-passed so the depth head doesn't flicker.
@@ -262,12 +266,14 @@ class CoachView(Gtk.DrawingArea):
         self.progress = progress or 0.0
         self.ok = bool(ok)
         self.ring = ring
+        self.state = state
         if lean_scale is None:
             self.lean_scale = None
         else:
             self.lean_scale = lean_scale if self.lean_scale is None else self.lean_scale + (lean_scale - self.lean_scale) * 0.3
         if self.reduce_motion:             # no easing, no animation timer: snap and paint one static frame
             self.yaw, self.pitch = self._tyaw, self._tpitch
+            self._zoom = float(ring is None)
             self.queue_draw()
             return
         self._idle = 0
@@ -288,8 +294,12 @@ class CoachView(Gtk.DrawingArea):
             mag = abs(d)
             factor = 0.06 + 0.44 * min(1.0, max(0.0, (mag - 1.6) / 4.0))
             if mag >= 0.05:
-                setattr(self, a, tgt if mag < 0.1 else cur + d * factor)
+                setattr(self, a, tgt if mag < 0.1 else cur + d * min(1.0, factor * self.ease))
                 moving = moving or mag > 0.25
+        dz = float(self.ring is None) - self._zoom
+        if dz:
+            self._zoom = float(self.ring is None) if abs(dz) < 0.004 else self._zoom + dz * 0.12
+            moving = True
         self._pops = [(i, ts) for (i, ts) in self._pops if now - ts < 0.6]
         live = (self.ring is not None) or self.ok or (0.0 < self.progress < 1.0)   # pulse/throb layers animate
         if moving or self._pops or live:
@@ -306,6 +316,10 @@ class CoachView(Gtk.DrawingArea):
             GLib.source_remove(self._anim); self._anim = None
 
     def _draw(self, area, cr, W, H):
+        coachmod.draw(cr, W, H, **self.look(min(W, H)))
+
+    def look(self, size: float) -> dict:
+        """Everything `coach.draw` needs for this instant."""
         now = self._now()
         # blink every ~4.5s while scanning (not on the done card)
         blink = 0.0
@@ -316,7 +330,7 @@ class CoachView(Gtk.DrawingArea):
         # a small damped happy-bob the instant a segment is earned
         bob, ba = 0.0, now - self._bob_t
         if 0.0 <= ba < 0.5:
-            bob = -math.sin(ba / 0.5 * math.pi) * math.exp(-ba * 4.0) * min(W, H) * 0.022
+            bob = -math.sin(ba / 0.5 * math.pi) * math.exp(-ba * 4.0) * size * 0.022
         # the eyes glance toward the next target (friendly "look here")
         gx = gy = 0.0
         act = self.ring.get("active") if self.ring else None
@@ -327,10 +341,11 @@ class CoachView(Gtk.DrawingArea):
         done_all = self.ok and self.ring is None
         check_age = (now - self._ok_since) if (done_all and self._ok_since is not None) else None
         pops = [(i, now - ts) for (i, ts) in self._pops]
-        coachmod.draw(cr, W, H, yaw=self.yaw, pitch=self.pitch, cue=self.cue, progress=self.progress,
-                      ok=self.ok, accent=self.accent, dark=self.dark, t=now, ring=self.ring,
-                      lean_scale=self.lean_scale, done_all=done_all, pops=pops, check_age=check_age,
-                      blink=blink, bob=bob, glance=(gx, gy), reduce_motion=self.reduce_motion)
+        return dict(yaw=self.yaw, pitch=self.pitch, cue=self.cue, progress=self.progress,
+                    ok=self.ok, accent=self.accent, dark=self.dark, t=now, ring=self.ring,
+                    lean_scale=self.lean_scale, done_all=done_all, pops=pops, check_age=check_age,
+                    blink=blink, bob=bob, glance=(gx, gy), reduce_motion=self.reduce_motion,
+                    state=self.state, gain=self.gain, zoom=self._zoom)
 
 
 class CoverageView(Gtk.DrawingArea):
@@ -482,70 +497,6 @@ def _pill(text: str = "", cls: str = "") -> Gtk.Label:
     if cls:
         lbl.add_css_class(cls)
     return lbl
-
-
-ARROW_ANGLE = {"left": math.pi, "right": 0.0, "up": -math.pi / 2, "down": math.pi / 2}
-
-
-def _pose_err(cue, pose, target) -> float:
-    """How far the live head is from the target along the cue's axis, in arrival-band units
-    (0 = on target, 1 = at the band edge). inf when there is no live pose, so callers treat
-    'unknown' as 'far'."""
-    if pose is None or target is None:
-        return float("inf")
-    from .engine.calibration import pose_tolerance
-    ty, tp = pose_tolerance(target)
-    ex, ey = abs(target[0] - pose[0]) / ty, abs(target[1] - pose[1]) / tp
-    if cue in ("left", "right"):
-        return ex
-    if cue in ("up", "down"):
-        return ey
-    return max(ex, ey)
-
-
-def cue_direction(cue, pose=None, target=None, prev=None):
-    """Which way the arrow points: 'left' | 'right' | 'up' | 'down' | None. Both poses are DISPLAY
-    space (golden rule 5: no sign here — display yaw < 0 is screen-left in the mirrored preview).
-
-    Kept deliberately coarse so it reads at a glance and never spins: one of four directions,
-    along the axis the pass is about (yaw for left/right, pitch for up/down, the worse one for the
-    centre pass); it reverses only on a clear overshoot; the other axis is corrected only once the
-    main one is satisfied; and `prev` is kept while its own error still points the same way
-    (hysteresis), so pose-estimator jitter near the target cannot flip it. Without a pose, the
-    cue's own direction. (The first pose-driven version pointed along atan2 of the raw error —
-    small errors near the target swung it in every direction.)"""
-    if cue not in ARROW_ANGLE and cue != "centre":
-        return None
-    if pose is None or target is None:
-        return cue if cue in ARROW_ANGLE else None
-    from .engine.calibration import pose_tolerance
-    ty, tp = pose_tolerance(target)
-    ex, ey = target[0] - pose[0], target[1] - pose[1]          # + → toward screen-right / up
-
-    def along(axis):
-        return ("right" if ex > 0 else "left") if axis == "yaw" else ("up" if ey > 0 else "down")
-
-    def err(axis):
-        return abs(ex) / ty if axis == "yaw" else abs(ey) / tp
-
-    if prev in ARROW_ANGLE:                                    # hysteresis: hold while still clearly needed
-        axis = "yaw" if prev in ("left", "right") else "pitch"
-        if along(axis) == prev and err(axis) > 0.5:
-            return prev
-    main = "yaw" if cue in ("left", "right") else "pitch" if cue in ("up", "down") else \
-        ("yaw" if err("yaw") >= err("pitch") else "pitch")
-    other = "pitch" if main == "yaw" else "yaw"
-    opposite = {"left": "right", "right": "left", "up": "down", "down": "up"}
-    # reversing the pass's own direction (an overshoot) needs clearer evidence than continuing it;
-    # that evidence is a fixed ~13.6° of overshoot (≈ 3.4σ of the ±4° jitter, so a 3σ spike near the
-    # target can't reverse the arrow), independent of the arrival band so widening the band does not
-    # push the reversal point out with it.
-    need = (13.6 / ty) if along(main) == opposite.get(cue) else 1.0
-    if err(main) > need:
-        return along(main)
-    if err(other) > 1.3:                                       # stricter: the other axis is a nudge
-        return along(other)
-    return None
 
 
 def _set_pill(lbl: Gtk.Label, text: str, cls: str) -> None:
@@ -1294,6 +1245,8 @@ class CalibrateWindow(_Shell):
         self.body = outer                   # the manager app re-parents this into its own window
         self._phase = None; self._pass_done_t = 0.0; self.sound = True; self._w_samples = []
         self._gsound = None
+        self.guide = guidemod.PoseGuide(still=self.coach.reduce_motion)
+        self._lean = None                   # last live lean ratio: a lost face must not resize the shield
         self.win.connect("realize", self._themed)
 
     def _themed(self, *_) -> None:
@@ -1384,6 +1337,8 @@ class CalibrateWindow(_Shell):
                 self.count.set_label(f"Step {i + 1} of {n}")
             self.btn_glasses.set_visible(phase == "done" and bool(s.get("offer_glasses")))
             self.btn_cancel.set_visible(phase != "done")
+            if phase != "measuring":
+                self.guide.reset(); self._lean = None
             if phase == "intro":
                 self.preview.set_cue(None, False, 0.0)
                 self.coach.set_pose(0.0, 0.0, "centre", 0.0, False)
@@ -1413,6 +1368,11 @@ class CalibrateWindow(_Shell):
                     _set_pill(self.pill_over, "Nothing saved", "bad")
                 self._say(f"{self.word.get_label()}. {s.get('summary', '')}")
                 return False
+            if "cue" not in s:                    # the camera skipped a frame: leave the coach as it stands
+                if s.get("camera_stalled"):
+                    _set_pill(self.pill_over, "Camera not responding\u2026", "bad")
+                    self._say(self.pill_over.get_text())
+                return False
             if s.get("pass_done"):
                 self._pass_done_t = time.monotonic()
                 self._chime()
@@ -1427,39 +1387,34 @@ class CalibrateWindow(_Shell):
             if box_w and cue not in ("closer", "away") and len(self._w_samples) < 80:
                 self._w_samples.append(box_w)
             base_w = sorted(self._w_samples)[len(self._w_samples) // 2] if self._w_samples else None
-            lean_scale = (box_w / base_w) if (cue in ("closer", "away") and base_w and box_w) else None
+            if cue not in ("closer", "away"):
+                self._lean = None
+            elif base_w and box_w:
+                self._lean = box_w / base_w
+            box_seen, target = s.get("box") is not None, s.get("target")
+            state = self.guide.update(time.monotonic(), i, s.get("pose"), target, ok=ok, reach=s.get("reach"),
+                                      directional=cue in calmod.DIRECTIONAL_CUES and target is not None, blocked=box_seen)
+            arrived = state == "arrived"
             ring_segs = s.get("ring_segs")
             if ring_segs is not None:
-                pose = s.get("pose") or (0.0, 0.0)
+                pose = self.guide.pose
                 ring = {"segs": ring_segs, "done": s.get("ring_done") or [], "active": s.get("ring_active")}
-                self.coach.set_pose(pose[0], pose[1], cue, s.get("progress", 0.0), bool(ok), ring=ring, lean_scale=lean_scale)
+                self.coach.set_pose(pose[0], pose[1], cue, s.get("progress", 0.0), arrived, ring=ring, lean_scale=self._lean, state=state)
             else:
                 tgt = s.get("target") or (0.0, 0.0)
-                self.coach.set_pose(tgt[0], tgt[1], cue, s.get("progress", 0.0), bool(ok))
+                self.coach.set_pose(tgt[0], tgt[1], cue, s.get("progress", 0.0), arrived, state=state)
             self.preview.set_cue(None, False, 0.0)
-            # The sliding shield + the glowing segment + the amber come-back arrow now carry the spatial
-            # guidance, so the word stays SHORT and only reinforces the state: "Hold…" on target, "Too
-            # far" past it, else the short cue. (rule 5: direction decided only in cue_direction.)
-            direction = cue_direction(cue, s.get("pose"), s.get("target"))
-            opp = {"left": "right", "right": "left", "up": "down", "down": "up"}
-            overshoot = direction is not None and direction == opp.get(cue)
-            if ok and 0.0 < s.get("progress", 0.0) < 1.0:
-                self.word.set_label("Hold…")
-            elif overshoot:
-                self.word.set_label("Too far")
-            else:
-                self.word.set_label(s.get("text") or self.CUE_WORD.get(cue, ""))
+            # one state drives the word, the coach's arrow and (through calibration.reach) the capture band
+            self.word.set_label(guidemod.word(state, s.get("text") or self.CUE_WORD.get(cue, "")))
             # the arrow + ring convey the guidance; the pill appears only for a problem, else hides
             if (time.monotonic() - self._pass_done_t) < 0.9:
                 self.pill_over.set_visible(True); _set_pill(self.pill_over, "\u2713 Got it", "ok")
-            elif s.get("camera_stalled"):
-                _set_pill(self.pill_over, "Camera not responding\u2026", "bad")
+            elif state in guidemod.LOST_STATES:
+                self.pill_over.set_visible(False)      # the word already says it
             elif s.get("light") == "dark":
                 self.pill_over.set_visible(True); _set_pill(self.pill_over, "Too dark \u2014 turn a light on", "bad")
             elif s.get("small"):
                 _set_pill(self.pill_over, "Come a little closer", "warn")
-            elif s.get("box") is None:
-                self.pill_over.set_visible(True); _set_pill(self.pill_over, "Looking for you", "")
             else:
                 self.pill_over.set_visible(False)
             ann = ([f"Step {i + 1} of {n}"] if n else []) + [self.word.get_label()]
