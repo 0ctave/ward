@@ -68,12 +68,32 @@ class Scaling(unittest.TestCase):
         self.assertEqual(Models("yunet", 320, recogniser="sface").recogniser_kind, "sface")
         self.assertAlmostEqual(recognise.scale_factor(recognise.SFACE_RADIUS) * recognise.SFACE_RADIUS, 0.6)
 
+    def test_sface_gates_stay_clear_of_strangers(self):
+        """Measured on LFW: strangers reach raw 1.027 once in 10,000 tries, 1.086 once in 1,000."""
+        from ward.engine import calibration as cal
+        k = recognise.scale_factor(recognise.SFACE_RADIUS)
+        self.assertLess(cal.GATE_MAX / k, 1.027)               # the loosest gate Ward ever sets
+        self.assertGreater(0.40 / k, 0.88)                     # the default gate is usable, not dlib's in disguise
+        self.assertLess(cal.OTHER_FACE_DIST / k, 2 ** 0.5)     # an unrelated face still counts as someone else
+
 
 class SFaceBackend(unittest.TestCase):
     def test_missing_model_is_a_clear_error(self):
         self.assertFalse(recognise.sface_available())
         with self.assertRaises(FileNotFoundError):
             recognise.SFace(Path(os.environ["WARD_ETC"]) / "does-not-exist.onnx")
+
+    def test_opencv_gets_bgr(self):
+        """The engine carries RGB; FaceRecognizerSF.feature() wants BGR."""
+        class Rec:
+            def feature(self, img):
+                self.seen = img
+                return np.ones((1, 128), np.float32)
+        sf = recognise.SFace.__new__(recognise.SFace); sf.rec = Rec()
+        red = np.zeros((112, 112, 3), np.uint8); red[..., 0] = 200
+        sf.embed_aligned(red)
+        self.assertEqual(sf.rec.seen[0, 0].tolist(), [0, 0, 200])
+        self.assertTrue(sf.rec.seen.flags["C_CONTIGUOUS"])
 
     def test_checksum_is_enforced(self):
         with self.assertRaises(RuntimeError):
