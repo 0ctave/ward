@@ -14,8 +14,8 @@ Two backends behind one interface, chosen by `recognition.recogniser`:
   the installer shows the notice.
 - **sface** (opt-in, `ward recogniser install sface`): OpenCV-Zoo SFace, 128-d, run by the distro
   OpenCV's own FaceRecognizerSF. Apache-2.0 — the one backend that could become the bundled default
-  without a licence caveat; for now it installs on demand like ArcFace. Radius provisional until the
-  lab calibrates it with an impostor subject.
+  without a licence caveat; for now it installs on demand like ArcFace. Radius set on LFW colour
+  photos; infrared still needs an impostor subject in the lab.
 
 Distances: both backends return the Euclidean distance between L2-normalised embeddings,
 rescaled so that the backend's nominal same-person radius maps to dlib's 0.6. Every gate in
@@ -49,12 +49,16 @@ DLIB_RADIUS = 0.6
 # alignment was worse for ArcFace (p95 0.78) and flip-averaging gained < 0.02, so neither is used.
 ARCFACE_RADIUS = 1.10
 
-# SFace (OpenCV Zoo, QMUL — Apache-2.0, so it CAN be bundled/used commercially, unlike the ArcFace
-# packs): 112×112 input, 128-d, ~6 ms on a laptop CPU via the distro OpenCV's own FaceRecognizerSF.
-# OpenCV's recommended same-person COSINE threshold is 0.363 → Euclidean between unit vectors there is
-# sqrt(2 − 2·0.363) ≈ 1.13. Provisional until the lab calibrates it with an impostor subject (as with
-# ArcFace). Pinned to an immutable opencv_zoo commit; the single ONNX is checksum-verified on install.
-SFACE_RADIUS = 1.13
+# SFace (OpenCV Zoo, Apache-2.0, so it CAN be bundled, unlike the ArcFace packs): 112×112 input, 128-d,
+# via the distro OpenCV's own FaceRecognizerSF; ~14 ms on 4 laptop threads, ~33 ms on one.
+# The radius is NOT OpenCV's 1.13 (cosine 0.363, its best-LFW-accuracy point): scaled by that, a gate of
+# 0.40 refused 39 % of the owner's photos. 1.35 was chosen on LFW (2026-12-29: 23 people enrolled with 8
+# photos each, single-photo probes, 177k impostor tries) so that the whole gate range stays strict:
+#   gate 0.40: false accepts 5e-5, owner missed 5 %    (dlib at 0.40: 1e-2, 0 %)
+#   gate 0.45: false accepts 7e-5, owner missed 0 %    (dlib at 0.45: 8e-2, 0 %)
+# Beyond ~1.40, 0.45 (GATE_MAX) starts letting strangers in. Grey photos agree; real infrared faces and
+# a second person on the reference cameras are still to be measured.
+SFACE_RADIUS = 1.35
 SFACE_URL = ("https://github.com/opencv/opencv_zoo/raw/ba91a3b91d00d76e86540d4013f944bd6b514e39/"
              "models/face_recognition_sface/face_recognition_sface_2021dec.onnx")
 SFACE_SHA256 = "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79"
