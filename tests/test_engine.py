@@ -387,6 +387,24 @@ class PamTests(unittest.TestCase):
         self.assertIn(f"helper={pam.ENGINE}", fixed.splitlines()[0])
         self.assertEqual(pam.render_enabled(fixed, native=True), fixed)        # idempotent
 
+    def test_a_commented_out_line_is_off(self):
+        """Commenting ward's line out is how people switch it off by hand: status must say off, and
+        `pam enable` must really switch it on (once) instead of finding the line already there."""
+        import shutil
+        active = lambda t: [ln for ln in t.splitlines() if "ward" in ln and not ln.startswith("#")]
+        d = tempfile.mkdtemp(prefix="ward-pam-"); f = pam.Path(d) / "common-auth"
+        old = pam.COMMON_AUTH; pam.COMMON_AUTH = f
+        try:
+            for native in (False, True):
+                on = pam.render_enabled(self.SAMPLE, native=native)
+                off = "".join("#" + ln if "ward" in ln else ln for ln in on.splitlines(keepends=True))
+                f.write_text(off); self.assertFalse(pam.status()["enabled"]); self.assertFalse(pam.status()["current"])
+                self.assertEqual(pam.render_enabled(off, native=native), on)
+                self.assertEqual(len(active(pam.render_enabled(off + active(on)[0] + "\n", native=native))), 1)
+                f.write_text(on); self.assertTrue(pam.status()["enabled"])
+        finally:
+            pam.COMMON_AUTH = old; shutil.rmtree(d, ignore_errors=True)
+
     def test_status_ignores_commented_howdy(self):
         import shutil
         d = tempfile.mkdtemp(prefix="ward-pam-")

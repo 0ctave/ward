@@ -1,0 +1,4 @@
+- **Setup is now three stages: Prepare, Your face, Turn on.** Ward checks the cameras, infrared light and recogniser by itself while you sit still, explains a failed step in plain words with a Try again button, and an infrared light it cannot switch no longer gets in the way.
+- Running setup again keeps what is already in place, including your registered face, and leaving half-way brings you back to where you were.
+- Setup asks before downloading ArcFace and says it is for non-commercial use.
+- **The Advanced page is organised by part**: cameras, infrared light, face recogniser and the check against photos each show their state and open to what you can do. Turning the photo check off now asks first and says what it exposes. Switching to ArcFace downloads it when it is missing instead of failing.

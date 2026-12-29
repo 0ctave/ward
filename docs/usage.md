@@ -35,7 +35,15 @@ prompt. Five pages:
   admin password is remembered for a few minutes. Picking a level never changes an exception, and
   lowering `sudo` or system prompts below strict asks first. Programs not listed under *Choose for each
   place* use the main level.
-- **Advanced** — the setup wizard, the lab, maintenance.
+- **Advanced** — each part of Ward (cameras, infrared light, face recogniser, extra check against
+  photos) with its state; open one to test or change it. Below: the full check, all settings, the lab,
+  and running setup again.
+
+**Setup** has three stages. *Prepare* checks the cameras, the infrared light and the recogniser by
+itself while you sit still; *Your face* registers you; *Turn on* offers the keyring and switches face
+unlock on, then you can test it. An infrared light Ward cannot switch or test does not stop it. If no
+recogniser is installed, it asks before downloading ArcFace (non-commercial use). You can leave between
+steps and come back, and running it again keeps what is already there, your face included.
 
 Registering and calibrating happen **inside** the window — the camera view and the ring are drawn
 right there, no separate pop-up.
