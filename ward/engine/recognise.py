@@ -144,8 +144,10 @@ class SFace:
         self.radius = SFACE_RADIUS
         self.store_name = "sface"
 
-    def embed_aligned(self, crop112: np.ndarray) -> np.ndarray:
-        vec = np.asarray(self.rec.feature(crop112), dtype=np.float64).reshape(-1)
+    def embed_aligned(self, crop112_rgb: np.ndarray) -> np.ndarray:
+        # feature() takes BGR, as cv2.imread gives it, and swaps the channels itself
+        crop112_bgr = np.ascontiguousarray(crop112_rgb[..., ::-1])
+        vec = np.asarray(self.rec.feature(crop112_bgr), dtype=np.float64).reshape(-1)
         return vec / (np.linalg.norm(vec) or 1.0)
 
     def embed(self, rgb: np.ndarray, pts: np.ndarray) -> np.ndarray:

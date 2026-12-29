@@ -75,6 +75,18 @@ class SFaceBackend(unittest.TestCase):
         with self.assertRaises(FileNotFoundError):
             recognise.SFace(Path(os.environ["WARD_ETC"]) / "does-not-exist.onnx")
 
+    def test_opencv_gets_bgr(self):
+        """The engine carries RGB; FaceRecognizerSF.feature() wants BGR."""
+        class Rec:
+            def feature(self, img):
+                self.seen = img
+                return np.ones((1, 128), np.float32)
+        sf = recognise.SFace.__new__(recognise.SFace); sf.rec = Rec()
+        red = np.zeros((112, 112, 3), np.uint8); red[..., 0] = 200
+        sf.embed_aligned(red)
+        self.assertEqual(sf.rec.seen[0, 0].tolist(), [0, 0, 200])
+        self.assertTrue(sf.rec.seen.flags["C_CONTIGUOUS"])
+
     def test_checksum_is_enforced(self):
         with self.assertRaises(RuntimeError):
             recognise.install_sface(fetch=lambda url: b"not a model", say=lambda *_: None)
