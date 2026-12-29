@@ -1,0 +1,1 @@
+- A ward line commented out by hand in the login (PAM) file no longer counts as face unlock being on, and `ward pam enable` switches it back on instead of leaving it commented.

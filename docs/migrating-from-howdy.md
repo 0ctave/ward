@@ -68,7 +68,7 @@ sudo ward setup
 ## 2. Let Ward retire Howdy for you
 
 Ward wires itself into the shared PAM auth stack with a single line, keeping a backup
-(`<stack>.ward-bak`). When it goes in — through the app's switch, the setup wizard's **PAM** step, or
+(`<stack>.ward-bak`). When it goes in — through the app's switch, the setup wizard's **Turn on** stage, or
 the CLI — it notices an active `pam_howdy` line and offers to retire it, because two face steps in a
 row are pointless:
 

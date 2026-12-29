@@ -22,6 +22,7 @@ from .app import (  # noqa: E402,F401
     CAMERA_CMDS, CONDITIONS, ENROL, PROFILE_TEXT, child_env, describe_stats, setup_steps, ward_cmd, priv_cmd, strip_ansi,
 )
 from .engine import config as cfgmod, pam as pammod, policy as polmod  # noqa: E402,F401
+from .setupflow import RECOGNISERS, STAGES, SetupFlow, advanced_parts, daemon_note, photo_check_warning  # noqa: E402
 
 ROOT = os.geteuid() == 0
 
@@ -572,100 +573,286 @@ class App(Adw.Application):
 
     # ---- in-app setup wizard -------------------------------------------------
     def start_setup_wizard(self):
+        """Open the wizard (setupflow.SetupFlow decides, these methods run and draw), or go back to
+        where it was left. Prepare starts by itself."""
         if getattr(self, "cam_proc", None) is not None or self.runner.busy:
-            self.console.write("… finish the current action first\n"); return
-        steps = setup_steps(self.report)
-        status = {s["key"]: "ok" for s in steps if s.get("satisfied")}   # already-on steps start satisfied
-        self._wiz = {"steps": steps, "i": 0, "status": status}
+            self._toast("Ward is still working on something. Try again in a moment"); return
+        rep = {**(self.report or {}), **self._wiz_facts()}
+        flow = getattr(self, "_wiz", None)
+        if flow is None or flow.finished:
+            self._wiz = SetupFlow(rep, self.people)
+        else:
+            flow.resume(rep, self.people)
         if getattr(self, "wiz_page", None) is None:
-            self.wiz_page = Adw.PreferencesPage()
+            self.wiz_page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
             self.stack.add_named(self.wiz_page, "setup")
-            self._groups[self.wiz_page] = []
+        self.console_btn.set_active(False)               # output stays closed until asked for, or a step fails
+        self._wiz_can_pop(False)
         self.stack.set_visible_child_name("setup")
-        self._wiz_render()
+        self._wiz_go()
+
+    def _wiz_can_pop(self, on):
+        """In a narrow window the header's back arrow would lead to the locked page list, with no way
+        back: hide it during setup (libadwaita 1.4+; the older shell has no arrow)."""
+        if getattr(self, "split", None):
+            self._content_page.set_can_pop(on)
+
+    def _wiz_go(self):
+        """Run the next check of the Prepare stage, if one is waiting; then draw."""
+        flow = self._wiz
+        key = "" if flow.stage or flow.running else flow.next_check()
+        if key:
+            self._wiz_run(key)
+        elif not flow.stage and not flow.running and flow.prepared() and flow.people is None and flow.prompted \
+                and "people" not in flow.status:
+            self._wiz_people(flow.stage)                 # the prompt was just answered: this read asks nothing more
+        else:
+            self._wiz_render()
+
+    def _wiz_exec(self, argv, done, stdin_text=None, capture=False):
+        """One `ward …` command for the wizard: waits for a background read to end, leaves the output
+        panel closed, and calls done(exit code, what it printed)."""
+        if self.runner.busy:
+            GLib.timeout_add(150, lambda: (self._wiz_exec(argv, done, stdin_text, capture), False)[1]); return
+        buf = self.console.buf
+        start = buf.create_mark(None, buf.get_end_iter(), True)
+
+        def printed():
+            text = buf.get_text(buf.get_iter_at_mark(start), buf.get_end_iter(), False)
+            buf.delete_mark(start); return text
+        hook, self.runner.on_start = self.runner.on_start, None
+        try:
+            ok = self.runner.run(argv, True, stdin_text, capture=capture,
+                                 on_done=(lambda rc, out: done(rc, out if rc == 0 else printed())) if capture else (lambda rc: done(rc, printed())))
+        finally:
+            self.runner.on_start = hook
+        if not ok:
+            done(1, printed())
+
+    def _wiz_run(self, key, stdin_text=None):
+        """Run a step's commands one after the other; the first failure ends it."""
+        flow = self._wiz
+        cmds = {"keyring": [["keyring", "enable", "--password-stdin"]], "test": [["auth", "-v"]]}.get(key) or flow.commands(key)
+        self.console_btn.set_active(False)
+        flow.begin(key); self._wiz_render()
+
+        def step(i):
+            def done(rc, out):
+                if rc == 0 and i + 1 < len(cmds):
+                    step(i + 1); return
+                if rc == 0 and key == "recogniser":
+                    self.people = flow.people = None     # faces saved for another recogniser no longer count
+                flow.rep.update(self._wiz_facts())       # what is really in place now, before the exit code is believed
+                if flow.finish(key, rc, out):
+                    self.console_btn.set_active(True)
+                self._wiz_go()
+            self._wiz_exec(cmds[i], done, stdin_text)
+        step(0)
+
+    def _wiz_facts(self):
+        """What the steps depend on, read from the machine now (all of it readable by anyone): commands
+        and other pages change it, and the report on screen may be older."""
+        rep = {}
+        try:
+            cfg = cfgmod.load()
+            rep.update(cfg=cfg, profile=health.profile_of(cfg))
+            rk = cfg["recognition"].get("recogniser", "dlib")
+            if rk in ("arcface", "dlib"):
+                rep["embedder_ok"] = self._adv_recognisers()[rk == "dlib"]
+        except Exception:
+            pass
+        try:
+            ps = pammod.status()
+            rep.update(pam=bool(ps["enabled"]), pam_current=bool(ps["current"]), shared_stack=pammod.has_shared_stack(),
+                       native=bool(ps["native"]) if ps["enabled"] else pammod.native_available())
+        except Exception:
+            pass
+        return rep
+
+    def _wiz_people(self, then_stage):
+        """Read who is registered, so a re-run never asks for a face that is already there."""
+        flow = self._wiz
+        self.console_btn.set_active(False)
+        flow.begin("people"); self._wiz_render()
+
+        def done(rc, out):
+            try:
+                data = json.loads(out.strip().splitlines()[-1]) if rc == 0 else {}
+            except (ValueError, IndexError):
+                data = {}
+            data = data if isinstance(data, dict) else {}
+            people = data.get("people")
+            flow.got_people(rc, people if isinstance(people, list) else None, out)
+            if flow.people is not None:
+                self.people = flow.people; self.calibrated = data.get("calibrated", "")
+            elif rc == 0:
+                self.console.write("ward models --json: the answer could not be read\n")
+            flow.stage = then_stage
+            if then_stage and flow.status.get("people") == "failed":
+                self.console_btn.set_active(True)
+            self._wiz_render()
+        self._wiz_exec(["models", "--json"], done, capture=True)
+
+    def _wiz_register(self):
+        """Hand over to the in-app camera page; it calls back once with the exit code."""
+        flow = self._wiz
+        flow.stage = 1; flow.begin("register"); self.console_btn.set_active(False); self._wiz_render()
+        if self.runner.busy:
+            GLib.timeout_add(150, lambda: (self._wiz_register(), False)[1]); return
+        buf = self.console.buf
+        start = buf.create_mark(None, buf.get_end_iter(), True)
+
+        def done(rc):
+            out = buf.get_text(buf.get_iter_at_mark(start), buf.get_end_iter(), False); buf.delete_mark(start)
+            opened = flow.finish("register", rc, out)
+            self.console_btn.set_active(opened)
+            self._wiz_render()
+        self._cam_then = done
+        self._back_page = "setup"
+        self.camera_session(flow.step("register")["camera"])
+
+    def _wiz_act(self, action):
+        """A button of the wizard was pressed."""
+        flow = self._wiz
+        if flow.running:
+            return
+        verb, _, key = action.partition(":")
+        if verb == "leave" or verb == "finish":
+            self.console_btn.set_active(False); self._wiz_can_pop(True)
+            self.stack.set_visible_child_name("overview"); self.refresh()
+        elif verb == "retry":
+            self._wiz_run(key)
+        elif verb == "antispoof" or verb == "test":
+            self._wiz_run(verb)
+        elif verb == "prepare":                          # after a failure or a closed prompt
+            for k in [k for k, st in flow.status.items() if st in ("failed", "denied")]:
+                flow.status.pop(k)
+            self._wiz_go()
+        elif verb == "again":
+            flow.check_again(); self._wiz_go()
+        elif verb == "download":
+            flow.consent = True; flow.status.pop("recogniser", None); self._wiz_go()
+        elif verb == "people":
+            self._wiz_people(1)
+        elif verb == "next":
+            flow.go(1)
+            if flow.face() == "unknown":
+                self._wiz_people(1)
+            elif flow.face() == "none" and not flow.unreadable:
+                self._wiz_register()
+            else:
+                self._wiz_render()
+        elif verb == "register":
+            self._wiz_register()
+        elif verb == "keep":
+            self.console_btn.set_active(False); flow.go(2); self._wiz_render()
+        elif verb == "back":
+            self.console_btn.set_active(False); flow.go(flow.stage - 1); self._wiz_render()
+        elif verb == "keyring":
+            self.ask_text("Unlock your keyring by face", "Your login password is checked and stored sealed on this computer. "
+                          "It is used only after your face is accepted.", "", lambda pw: self._wiz_run("keyring", pw), password=True)
+        elif verb == "turn_on":
+            self._wiz_run("pam")
+        elif verb == "end":
+            flow.finished = True; self._wiz_render()
 
     def _wiz_render(self):
-        w = self._wiz
-        p = self.wiz_page; self._clear(p)
-        n, i = len(w["steps"]), w["i"]
-        if i >= n:
-            g = self._group(p, "Face unlock is set up", "You can change any of this later from the other pages.")
-            self._row(g, "Test unlock", "run one attempt exactly like sudo would", "camera-web-symbolic",
-                      "Test", self.test_unlock, style="suggested-action")
-            self._row(g, "Done", "back to the overview", "emblem-ok-symbolic", "Finish",
-                      lambda: (self.stack.set_visible_child_name("overview"), self.refresh(people=True)), style="flat")
-            return
-        step = w["steps"][i]
-        status = w["status"].get(step["key"], "")
-        g = self._group(p, f"Set up Ward — step {i + 1} of {n}", "Each step is reversible; your password always works.")
-        icon = {"ok": "emblem-ok-symbolic", "failed": "dialog-error-symbolic",
-                "skipped": "action-unavailable-symbolic"}.get(status, "")
-        row = Adw.ActionRow(title=GLib.markup_escape_text(step["title"]),
-                            subtitle=GLib.markup_escape_text(step["desc"]))
-        row.set_subtitle_lines(4) if hasattr(row, "set_subtitle_lines") else None
-        if icon:
-            row.add_prefix(Gtk.Image.new_from_icon_name(icon))
-        if status == "running":
-            sp = Gtk.Spinner(); sp.start(); sp.set_valign(Gtk.Align.CENTER); row.add_suffix(sp)
-        g.add(row)
-        nav = self._group(p, "")
-        done = status in ("ok", "skipped")
-        last = i == n - 1
-        if status != "running":
-            if not done:
-                nav.add(self._nav_row(step["run_label"], self._wiz_run, "suggested-action"))
-                if step.get("optional"):
-                    nav.add(self._nav_row("Skip this step", lambda: self._wiz_skip(), "flat"))
-            else:
-                nav.add(self._nav_row("Finish" if last else "Next step",
-                                      lambda: self._wiz_advance(), "suggested-action"))
-            if i > 0:
-                nav.add(self._nav_row("Back", lambda: self._wiz_back(), "flat"))
-            nav.add(self._nav_row("Leave setup", lambda: (self.stack.set_visible_child_name("overview"), self.refresh()), "flat"))
+        """Draw SetupFlow.view(): stage pills, one instruction, the checks, and a fixed row of buttons."""
+        v = self._wiz.view()
+        page = self.wiz_page
+        while (c := page.get_first_child()) is not None:
+            page.remove(c)
+        V = Gtk.Orientation.VERTICAL
 
-    def _nav_row(self, label, cb, style):
-        r = Adw.ActionRow(); r.add_suffix(self._button(label, cb, style)); r.set_activatable(False); return r
+        def label(text, *classes, chars=0):
+            lb = Gtk.Label(label=text, xalign=0.5, wrap=True, justify=Gtk.Justification.CENTER)
+            if chars:
+                lb.set_max_width_chars(chars)
+            for k in classes:
+                lb.add_css_class(k)
+            return lb
 
-    def _wiz_set(self, key, status):
-        self._wiz["status"][key] = status
-        self._wiz_render()
+        def clamp(child):
+            cl = Adw.Clamp(maximum_size=544, tightening_threshold=544); cl.set_child(child); return cl
+        col = Gtk.Box(orientation=V, spacing=24, valign=Gtk.Align.CENTER)
+        for side, m in (("top", 24), ("bottom", 24), ("start", 12), ("end", 12)):
+            getattr(col, f"set_margin_{side}")(m)
+        pills = Gtk.Box(spacing=12, halign=Gtk.Align.CENTER)
+        for i, name in enumerate(STAGES):
+            if i:
+                line = Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL, valign=Gtk.Align.CENTER)
+                line.set_size_request(36, -1); pills.append(line)
+            pill = appui._pill(f"{i + 1}  {name}" if i >= v["stage"] else f"✓  {name}", "accent" if i == v["stage"] else "")
+            where = "done" if i < v["stage"] else "current stage" if i == v["stage"] else "to come"
+            pill.update_property([Gtk.AccessibleProperty.LABEL], [f"Stage {i + 1} of {len(STAGES)}, {name}: {where}"])
+            pills.append(pill)
+        col.append(pills)
+        head = Gtk.Box(orientation=V, spacing=12)
+        icon = Gtk.Image.new_from_icon_name(v["icon"]); icon.set_pixel_size(72); icon.set_margin_bottom(6)
+        icon.add_css_class(v["tone"]); head.append(icon)
+        head.append(label(v["title"], "title-1", chars=30))
+        head.append(label(v["body"], chars=52))
+        if v.get("link"):
+            url, text = v["link"]
+            lk = Gtk.LinkButton.new_with_label(url, text); lk.set_halign(Gtk.Align.CENTER); head.append(lk)
+        col.append(head)
+        if v["rows"]:
+            g = Adw.PreferencesGroup()
+            for row in v["rows"]:
+                g.add(self._wiz_row(*row))
+            col.append(g)
+        col.append(label(v["note"], "dim-label"))
+        sc = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, vexpand=True); sc.set_child(clamp(col))
+        page.append(sc)
+        page.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
+        bar = Gtk.Box(spacing=12)
+        for side, m in (("top", 12), ("bottom", 12), ("start", 12), ("end", 12)):
+            getattr(bar, f"set_margin_{side}")(m)
+        focus = None
+        for b in v["start"]:
+            bar.append(self._wiz_button(*b, v["busy"]))
+        why = label(v["busy"], "dim-label", "caption"); why.set_hexpand(True); bar.append(why)
+        for b in v["end"]:
+            w = self._wiz_button(*b, v["busy"]); bar.append(w)
+            focus = w if b[2] else focus
+        page.append(clamp(bar))
+        if focus is not None and not v["busy"]:
+            focus.grab_focus()                           # the page was rebuilt: keep the keyboard on the next step
+        said = f"{v['title']}. {v['body']}"
+        if said != getattr(self, "_wiz_said", ""):       # tell a screen reader what changed (GTK 4.14+)
+            self._wiz_said = said
+            try:
+                page.announce(said, Gtk.AccessibleAnnouncementPriority.MEDIUM)
+            except (AttributeError, TypeError):
+                pass
 
-    def _wiz_run(self):
-        step = self._wiz["steps"][self._wiz["i"]]
-        key = step["key"]
-        if step.get("keyring"):
-            # ask for the password BEFORE marking running, so a cancelled dialog leaves the step idle
-            def enable(pw):
-                self._wiz_set(key, "running")
-                self.runner.run(["keyring", "enable", "--password-stdin"], True, pw,
-                                on_done=lambda rc: self._wiz_set(key, "ok" if rc == 0 else "failed"))
-            self.ask_text("Unlock the keyring by face",
-                          "Your login password is verified and stored sealed; it is released only after a face accept.",
-                          "", enable, password=True)
-            return
-        self._wiz_set(key, "running")
-        if step.get("camera"):
-            self._cam_then = lambda rc: self._wiz_set(key, "ok" if rc == 0 else "failed")
-            self._back_page = "setup"
-            self.camera_session(step["camera"])
+    def _wiz_button(self, action, text, primary, busy=""):
+        b = self._button(text, lambda: self._wiz_act(action), "suggested-action" if primary else "")
+        if busy:
+            b.set_sensitive(False); b.set_tooltip_text(busy)
+            b.update_property([Gtk.AccessibleProperty.DESCRIPTION], [busy])
+        return b
+
+    def _wiz_row(self, title, subtitle, mark, state, action, text):
+        r = Adw.ActionRow(title=GLib.markup_escape_text(title), subtitle=GLib.markup_escape_text(subtitle))
+        r.set_subtitle_lines(3) if hasattr(r, "set_subtitle_lines") else None
+        if mark == "run":
+            pre = Gtk.Spinner(); pre.set_size_request(16, 16); pre.start()
         else:
-            def after(rc, then=step.get("then_argv")):
-                if rc == 0 and then:
-                    self.runner.run(then, on_done=lambda rc2: self._wiz_set(key, "ok" if rc2 == 0 else "failed"))
-                elif rc == 2:
-                    self._wiz_set(key, "skipped")   # e.g. emitter: no switchable LED control — IR still works, shadow test just off
-                else:
-                    self._wiz_set(key, "ok" if rc == 0 else "failed")
-            self.runner.run(step["argv"], on_done=after)
-
-    def _wiz_skip(self):
-        self._wiz_set(self._wiz["steps"][self._wiz["i"]]["key"], "skipped")
-
-    def _wiz_advance(self):
-        self._wiz["i"] += 1; self._wiz_render()
-
-    def _wiz_back(self):
-        self._wiz["i"] = max(0, self._wiz["i"] - 1); self._wiz_render()
+            name, cls = {"ok": ("emblem-ok-symbolic", "success"), "warn": ("dialog-warning-symbolic", "warning"),
+                         "fail": ("dialog-error-symbolic", "error"), "info": ("dialog-information-symbolic", "dim-label"),
+                         }.get(mark, ("content-loading-symbolic", "dim-label"))
+            pre = Gtk.Image.new_from_icon_name(name); pre.add_css_class(cls)
+        pre.set_valign(Gtk.Align.CENTER); r.add_prefix(pre)
+        if state:
+            lb = Gtk.Label(label=state, valign=Gtk.Align.CENTER)
+            lb.add_css_class({"run": "accent", "fail": "error"}.get(mark, "dim-label")); r.add_suffix(lb)
+        if action:
+            b = self._button(text, lambda: self._wiz_act(action), "", about=title)
+            if self._wiz.running:
+                b.set_sensitive(False)
+            r.add_suffix(b); r.set_activatable_widget(b)
+        return r
 
     def confirm(self, heading, body, label, cb, destructive=True):
         dlg = message_dialog(self.win, heading, body)
@@ -969,29 +1156,114 @@ class App(Adw.Application):
                       disable, style="destructive-action" if known else "flat")
 
     def _advanced(self, rep):
+        """By part: each part of Ward says how it is and opens to what can be done with it; then tools."""
         p = self.pages["advanced"]; self._clear(p)
-        g = self._group(p, "Set up", "The whole chain in one go, or step by step. Each step is reversible.")
-        self._row(g, "Run the full setup", "a guided wizard, right here in this window — cameras → IR emitter → anti-spoof → register → keyring → turn on", "system-run-symbolic", "Start",
-                  lambda: self.start_setup_wizard(), style="suggested-action")
-        self._row(g, "Detect cameras", PROFILE_TEXT.get(rep.get("profile"), "not detected yet"), None, "Detect", lambda: self.run_cmd(["setup", "--cameras-only"]))
-        if rep.get("profile") in ("A", "B"):
-            self._row(g, "IR emitter", "find the LED control and benchmark it (enables the shadow liveness test)", None, "Probe",
-                      lambda: self.runner.run(["emitter", "probe"], on_done=lambda rc: self.run_cmd(["emitter", "toggle-bench"]) if rc == 0 else self.refresh()))
-        cfg = rep["cfg"]
-        rk = cfg["recognition"].get("recogniser", "dlib")
-        self._row(g, "Recogniser", f"{rk} · switching requires registering everyone again", None,
-                  "Use ArcFace" if rk == "dlib" else "Use dlib", lambda: self.confirm("Switch recogniser?", "Every face must be registered again afterwards.", "Switch",
-                                                                                    lambda: self.run_cmd(["recogniser", "use", "arcface" if rk == "dlib" else "dlib"]), destructive=False))
-        on = bool(cfg["liveness"].get("antispoof_cnn", True))
-        self._row(g, "Anti-spoof CNN", ("on" if on else "off") + " · daylight liveness on the colour camera (bundled MiniFASNetV2; abstains when unsure)", None,
-                  "Turn off" if on else "Turn on", lambda: self.run_cmd(["antispoof", "off" if on else "on"]))
-        g = self._group(p, "Lab")
-        self._row(g, "Open the lab", "live evaluation bench", "utilities-system-monitor-symbolic", "Open", lambda: self.run_cmd(["lab"], then_refresh=False))
+        opened = self.__dict__.setdefault("_adv_open", set())        # survives the re-render after a command
+        g = self._group(p, "Parts of Ward", "Open a part to test it or change it.")
+        for part in advanced_parts(rep, *self._adv_recognisers()):
+            if not part["rows"]:
+                self._row(g, part["title"], part["state"], part["icon"]); continue
+            ex = self._adv_expander(g, part["key"], part["title"], part["state"], part["icon"], opened)
+            for row in part["rows"]:
+                self._adv_row(ex, row, rep)
+        note = daemon_note(rep.get("daemon"))
+        if note:
+            self._row(g, note["title"], note["sub"], "power-profile-performance-symbolic", note.get("label"),
+                      lambda: self.run_cmd(["daemon", "enable"]), style="")
+        g = self._group(p, "Tools")
+        self._row(g, "Full check", "Goes through every part and says what to do", "utilities-terminal-symbolic", "Run",
+                  lambda: self.run_cmd(["doctor"], then_refresh=False), style="")
+        self._row(g, "All settings", "Every value Ward uses", "document-properties-symbolic", "Show",
+                  lambda: self.run_cmd(["tune"], then_refresh=False), style="")
+        ex = self._adv_expander(g, "lab", "Lab and recording", "For testing unlock rules", "utilities-system-monitor-symbolic", opened)
         frames = os.path.join(os.environ.get("WARD_ETC", "/etc/ward"), "lab", "frames")
-        self._row(g, "Record frames for replay", frames, "media-record-symbolic", "Record", lambda: self.run_cmd(["lab", "--record-frames", frames], then_refresh=False))
-        g = self._group(p, "Maintenance")
-        self._row(g, "Full diagnostic report", "every check, with what to do", "utilities-terminal-symbolic", "Run", lambda: self.run_cmd(["doctor"], then_refresh=False))
-        self._row(g, "Show the config", "all settings and measured thresholds", "document-properties-symbolic", "Show", lambda: self.run_cmd(["tune"], then_refresh=False))
+        inside = SimpleNamespace(add=ex.add_row)
+        self._row(inside, "Open the lab", "Live scores from the camera", None, "Open", lambda: self.run_cmd(["lab"], then_refresh=False), style="")
+        self._row(inside, "Record camera frames", f"Saves pictures of you in {frames}", None, "Record",
+                  lambda: self.run_cmd(["lab", "--record-frames", frames], then_refresh=False), style="")
+        g = self._group(p, "")
+        self._row(g, "Run the whole setup again", "Goes through every step. You can leave between steps", "system-run-symbolic", "Start",
+                  self.start_setup_wizard, style="")
+
+    def _adv_recognisers(self):
+        """(ArcFace installed, dlib installed)"""
+        try:
+            from .engine import detect, recognise
+            return recognise.available(), detect.dlib is not None
+        except Exception:
+            return False, True
+
+    def _adv_expander(self, group, key, title, state, icon, opened):
+        ex = Adw.ExpanderRow(title=GLib.markup_escape_text(title), subtitle=GLib.markup_escape_text(state))
+        ex.add_prefix(Gtk.Image.new_from_icon_name(icon))
+        ex.set_expanded(key in opened)
+        ex.connect("notify::expanded", lambda w, _p: opened.add(key) if w.get_expanded() else opened.discard(key))
+        group.add(ex); return ex
+
+    def _adv_row(self, ex, row, rep):
+        """One action inside a part."""
+        inside = SimpleNamespace(add=ex.add_row)
+        rid = row["id"]
+        if rid == "antispoof":
+            sw = Gtk.Switch(active=row["on"]); sw.set_valign(Gtk.Align.CENTER)
+
+            def toggled(s, _p):
+                if s.get_active() and self._adv_busy():                                # nothing would run: do not show it on
+                    s.handler_block(hid); s.set_active(False); s.handler_unblock(hid); return
+                if s.get_active():
+                    self.run_cmd(["antispoof", "on"]); return
+                s.handler_block(hid); s.set_active(True); s.handler_unblock(hid)      # moves only once confirmed
+                self.confirm("Turn off the check against photos?", photo_check_warning(rep), "Turn off",
+                             lambda: self.run_cmd(["antispoof", "off"]))
+            hid = sw.connect("notify::active", toggled)
+            self._row(inside, row["title"], row["sub"], suffix=sw).set_activatable_widget(sw)
+            return
+        act = {"cameras": lambda: self.run_cmd(["setup", "--cameras-only"]), "emitter": self._adv_test_light}.get(rid) \
+            or (lambda: self._adv_recogniser("arcface" if rid == "install" else rid, switching=rid != "install"))
+        r = self._row(inside, row["title"], row["sub"], None, row["label"], act, style="")
+        r.set_sensitive(not row.get("off"))
+
+    def _adv_busy(self):
+        if self.runner.busy:
+            self._toast("Ward is still working on something. Try again in a moment")
+        return self.runner.busy
+
+    def _adv_test_light(self):
+        if self._adv_busy():
+            return
+
+        def done(rc):
+            if rc == 0:
+                self.run_cmd(["emitter", "toggle-bench"]); return
+            if rc == 2:                                  # measured, nothing to switch: not a failure
+                self._toast("Ward cannot switch this light, so it stays as it is")
+            self.refresh()
+        self.runner.run(["emitter", "probe"], on_done=done)
+
+    def _adv_recogniser(self, name, switching):
+        """Install (if needed) and use a recogniser, after saying what it costs."""
+        if self._adv_busy():
+            return
+        fetch = name == "arcface" and not self._adv_recognisers()[0]
+        body = ("Faces registered so far stop working. Everyone must register again, and until then Ward asks for passwords. "
+                if switching else "")
+        if fetch:
+            body += "ArcFace is downloaded first, about 16 MB. Its licence allows non-commercial use only."
+
+        def used(rc):
+            if rc == 0 and switching:
+                self.people = None                       # the list on screen belongs to the other recogniser
+                self._toast("Register your face again on the People page")
+            self.refresh()
+
+        def use(rc=0):
+            if rc == 0:
+                self.runner.run(["recogniser", "use", name], on_done=used)
+            else:
+                self.refresh()
+        self.confirm(f"Switch to {RECOGNISERS[name]}?" if switching else f"Install {RECOGNISERS[name]}?", body.strip(),
+                     ("Download and switch" if fetch else "Switch") if switching else "Download",
+                     lambda: self.runner.run(["recogniser", "install", "-y"], on_done=use) if fetch else use(), destructive=False)
 
     def keyring_enable(self):
         self.ask_text("Unlock the keyring by face", "Your login password is verified and stored sealed (encrypted disk / TPM). It is released only after a face accept.", "",

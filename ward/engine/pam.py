@@ -78,7 +78,7 @@ def _native_line(skip: int) -> str:
 
 def status() -> dict:
     text = COMMON_AUTH.read_text() if COMMON_AUTH.exists() else ""
-    mine = [ln for ln in text.splitlines() if "ward-auth" in ln or "pam_ward.so" in ln]
+    mine = [ln for ln in text.splitlines() if _is_ours(ln) and not ln.lstrip().startswith("#")]   # active lines only
     # No line in the shared stack? Look for a declarative / per-service wiring (NixOS's
     # security.pam.services, or a hand-added line in /etc/pam.d/sudo) so doctor and the app don't
     # report "NOT enabled" when a face unlock is in fact wired per service. Skipped under the test
@@ -190,11 +190,16 @@ def render_enabled(text: str, native: bool | None = None) -> str:
     native = native_available() if native is None else native
     lines = text.splitlines(keepends=True)
     if any(_is_ours(ln) for ln in lines):
+        def off(ln):
+            return ln.lstrip().startswith("#")
+        active = any(_is_ours(ln) and not off(ln) for ln in lines)
         out = []
         for i, ln in enumerate(lines):
             if not _is_ours(ln):
                 out.append(ln); continue
             want = _native_line(_skip_count(lines, i + 1)) if native else LINE
+            if off(ln):                               # commented out by hand: switch it back on, unless another line is active
+                out.append(ln if active else want); continue
             current_ok = ("pam_ward.so" in ln) if native else (ENGINE in ln and "seteuid" in ln and "stdout" in ln)
             out.append(ln if (current_ok and ("pam_ward.so" in ln) == native and (not native or ln == want)) else want)
         return "".join(out)

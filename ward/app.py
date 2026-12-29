@@ -30,64 +30,70 @@ PROFILE_TEXT = {"A": "IR + colour camera found", "B": "IR camera found", "C": "c
 
 
 def setup_steps(report: dict) -> list[dict]:
-    """The in-app setup wizard's ordered steps (GTK-free so it is unit-tested). Each step runs an
-    existing `ward …` action through the app: `argv` (+ optional `then_argv`) into the console,
-    `camera` through the in-app camera page, or `keyring` via a password dialog. `optional` steps
-    offer Skip; the emitter step only appears with an IR camera.
+    """The in-app setup wizard's ordered steps (GTK-free so it is unit-tested). `stage` places each one
+    in the wizard's three stages (0 Prepare, 1 Your face, 2 Turn on). Each step runs an existing
+    `ward …` action through the app: `argv` (+ optional `then_argv`), `camera` through the in-app
+    camera page, or `keyring` via a password dialog. A failed `optional` step never stops setup.
+    `satisfied` = already in place on this machine: shown as done and not run again unless asked
+    (cameras and infrared light keep their `argv` for that). The infrared step only appears with an
+    infrared camera, the photo check only with a colour one.
 
     The terminal counterpart is `cli.setup.cmd_setup` (the same chain, run interactively); the two
     are separate because one drives `ward` subprocesses and the other prompts inline — keep them in
-    step. Both delegate to the SAME `ward …` commands, which stay the single implementation."""
+    step. Both delegate to the SAME `ward …` commands, which stay the single implementation. What the
+    wizard shows and does with these steps is `setupflow.SetupFlow`."""
     report = report or {}
+    cfg = report.get("cfg") or {}
+    live = cfg.get("liveness", {})
     profile = report.get("profile")
     has_ir = profile in ("A", "B")
     has_rgb = profile in ("A", "C")                    # the anti-spoof CNN is colour-only (grey/IR abstain)
-    steps = [{"key": "cameras", "title": "Cameras",
-              "desc": "Detect the infrared and colour cameras and write the pair (stable USB ids).",
-              "argv": ["setup", "--cameras-only"], "run_label": "Detect"}]
+    # cameras that health flags with "Run setup" (moved, unplugged, no config yet) must be found again
+    cam_items = [i for s in report.get("sections", []) if s.key == "cameras" for i in s.items]
+    cams_ok = (has_ir or has_rgb) and not any(i.level == "fail" or (i.level == "warn" and i.fix) for i in cam_items)
+    steps = [{"key": "cameras", "stage": 0, "title": "Cameras", "satisfied": cams_ok, "run_label": "Find the cameras",
+              "desc": "Finds the infrared and colour cameras and remembers which is which.",
+              "argv": ["setup", "--cameras-only"]}]
     if has_ir:
-        steps.append({"key": "emitter", "title": "Infrared emitter",
-                      "desc": "Find the IR LED control by measurement and benchmark its switch — this enables the "
-                              "shadow liveness test. Sit in front of the camera and keep still.",
-                      "argv": ["emitter", "probe"], "then_argv": ["emitter", "toggle-bench"],
-                      "run_label": "Probe", "optional": True})
-    if has_rgb:                                        # no colour camera → the CNN can never contribute a vote
-        anti_on = bool(report.get("cfg", {}).get("liveness", {}).get("antispoof_cnn", True))
-        if anti_on:
-            steps.append({"key": "antispoof", "title": "Anti-spoof", "satisfied": True, "run_label": "Done",
-                          "desc": "The anti-spoof CNN is already on — a second liveness check on the colour camera "
-                                  "that abstains when unsure and never blocks a real face. Nothing to do here."})
-        else:
-            steps.append({"key": "antispoof", "title": "Anti-spoof",
-                          "desc": "Turn on the anti-spoof CNN — a second liveness check on the colour camera that "
-                                  "abstains when unsure and never blocks a real face.",
-                          "argv": ["antispoof", "on"], "run_label": "Turn on", "optional": True})
+        from .engine import emitter as emitmod
+        step = {"key": "emitter", "stage": 0, "title": "Infrared light", "optional": True, "run_label": "Test the light",
+                "desc": "Finds the infrared light by measurement and times how fast it switches, which gives Ward "
+                        "one more check against photos.",
+                "argv": ["emitter", "probe"], "then_argv": ["emitter", "toggle-bench"]}
+        if emitmod.config_instruction({"emitter": cfg.get("emitter", {})}) is not None:    # as cli.setup: keep a known control
+            if int(live.get("shadow_toggle_ms", -1)) >= 0:
+                step["satisfied"] = True
+            else:
+                step["argv"] = step.pop("then_argv")
+        steps.append(step)
     # A working embedder must exist before Register, or the first frame fails to embed. On distros
-    # without python3-dlib (Fedora/Ubuntu/Debian) steer to the bundled ArcFace model — mirrors
+    # without python3-dlib (Fedora/Ubuntu/Debian) steer to the ArcFace model — mirrors
     # cli.setup.cmd_setup step 3. embedder_ok comes from health.collect; None (unknown) → assume ok.
-    rk = report.get("recogniser") or report.get("cfg", {}).get("recognition", {}).get("recogniser") or "dlib"
     if report.get("embedder_ok") is False:
-        steps.append({"key": "recogniser", "title": "Face recogniser",
-                      "desc": "No face embedder is installed yet — your distro doesn't package dlib. Install the "
-                              "bundled ArcFace model so Ward can recognise you (no dlib, no pip needed).",
-                      "argv": ["recogniser", "install", "-y"], "then_argv": ["recogniser", "use", "arcface"],
-                      "run_label": "Install ArcFace"})
+        steps.append({"key": "recogniser", "stage": 0, "title": "Face recogniser", "run_label": "Download ArcFace",
+                      "desc": "None is installed. Ward can download ArcFace, for non-commercial use.",
+                      "argv": ["recogniser", "install", "-y"], "then_argv": ["recogniser", "use", "arcface"]})
     else:
-        steps.append({"key": "recogniser", "title": "Face recogniser", "satisfied": True, "run_label": "Done",
-                      "desc": f"The {'ArcFace' if rk == 'arcface' else 'dlib'} recogniser is ready — it turns each "
-                              "frame into the numbers Ward matches against your enrolment. Nothing to do here."})
-    steps.append({"key": "register", "title": "Register your face",
-                  "desc": "One guided sweep, right here in this window: follow the ring and the arrow through each "
-                          "pose. The same sweep sets the recognition gate from your own frames.",
-                  "camera": ENROL, "run_label": "Register"})
-    steps.append({"key": "keyring", "title": "Keyring",
-                  "desc": "Optional: let a face login unlock GNOME Keyring / KWallet by storing your login password "
-                          "sealed (by your encrypted disk or TPM). It is released only after a face accept.",
-                  "keyring": True, "run_label": "Enable", "optional": True})
-    steps.append({"key": "pam", "title": "Turn on face unlock",
-                  "desc": "Wire Ward into login, sudo and polkit. Your password always keeps working — a failed face "
-                          "check simply falls back to it.",
-                  "argv": ["pam", "enable"], "run_label": "Turn on"})
+        steps.append({"key": "recogniser", "stage": 0, "title": "Face recogniser", "satisfied": True, "run_label": "Done",
+                      "desc": "Turns each picture into the numbers Ward compares with your registration."})
+    if has_rgb:                                        # no colour camera → the CNN can never contribute a vote
+        step = {"key": "antispoof", "stage": 0, "title": "Extra check against photos", "run_label": "Turn on",
+                "desc": "Looks for photos and screens in the colour picture. When unsure it stays out of the decision."}
+        if live.get("antispoof_cnn", True):
+            step["satisfied"] = True
+        else:
+            step.update(argv=["antispoof", "on"], optional=True)
+        steps.append(step)
+    steps.append({"key": "register", "stage": 1, "title": "Your face", "run_label": "Register your face",
+                  "desc": "One guided sweep in this window. It also sets how close a match has to be.",
+                  "camera": ENROL})
+    steps.append({"key": "keyring", "stage": 2, "title": "Unlock your keyring by face", "run_label": "Set up", "optional": True,
+                  "desc": "Optional. Stores your login password sealed, and uses it only after your face is accepted.",
+                  "keyring": True})
+    steps.append({"key": "pam", "stage": 2, "title": "Face unlock", "run_label": "Turn on face unlock",
+                  "satisfied": bool(report.get("pam")) and report.get("pam_current", True),
+                  "desc": "For login, sudo and administrator prompts. Your password always works as well.",
+                  "argv": ["pam", "enable"]})
     return steps
 
 

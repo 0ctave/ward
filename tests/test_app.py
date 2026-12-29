@@ -196,7 +196,7 @@ class SetupWizard(unittest.TestCase):
         steps = setup_steps({"profile": "A"})
         keys = [s["key"] for s in steps]
         self.assertEqual(keys[0], "cameras"); self.assertEqual(keys[-1], "pam")
-        self.assertEqual(keys, ["cameras", "emitter", "antispoof", "recogniser", "register", "keyring", "pam"])
+        self.assertEqual(keys, ["cameras", "emitter", "recogniser", "antispoof", "register", "keyring", "pam"])
         reg = next(s for s in steps if s["key"] == "register")
         self.assertEqual(reg["camera"], ENROL)                 # register draws in-app
         self.assertTrue(next(s for s in steps if s["key"] == "keyring")["keyring"])
@@ -248,6 +248,24 @@ class SetupWizard(unittest.TestCase):
             self.assertTrue(s["title"] and s["desc"] and s["run_label"])
         optional = {s["key"] for s in setup_steps(report) if s.get("optional")}
         self.assertEqual(optional, {"emitter", "antispoof", "keyring"})   # the essentials aren't skippable
+
+    def test_already_in_place(self):
+        """A re-run repeats nothing that is there: cameras that health is happy with, a timed light, PAM on."""
+        from ward.app import setup_steps
+        from ward.health import Item, Section
+        known = {"unit": 5, "selector": 2, "on": "25", "off": "0"}
+
+        def step(key, **rep):
+            return next(s for s in setup_steps({"profile": "A", **rep}) if s["key"] == key)
+        self.assertTrue(step("cameras")["satisfied"])
+        moved = [Section("cameras", "Cameras", [Item("warn", "moved", ["setup"], "Run setup")])]
+        self.assertFalse(step("cameras", sections=moved)["satisfied"])
+        self.assertFalse(step("cameras", profile="-")["satisfied"])
+        self.assertTrue(step("emitter", cfg={"emitter": known, "liveness": {"shadow_toggle_ms": 133}})["satisfied"])
+        half = step("emitter", cfg={"emitter": known, "liveness": {"shadow_toggle_ms": -1}})      # found, never timed
+        self.assertEqual(half["argv"], ["emitter", "toggle-bench"]); self.assertNotIn("then_argv", half)
+        self.assertTrue(step("pam", pam=True)["satisfied"])
+        self.assertFalse(step("pam", pam=True, pam_current=False)["satisfied"])                  # an older version's line
 
 
 if __name__ == "__main__":
