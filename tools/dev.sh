@@ -18,7 +18,14 @@ here=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
 repo=$(dirname "$here")
 py=${WARD_GTK_PYTHON:-}
 
-if [ -z "${GI_TYPELIB_PATH:-}" ] && command -v ward >/dev/null 2>&1; then
+# A GNOME session exports a GI_TYPELIB_PATH of its own that has no GTK in it: look for GTK, not for the variable.
+has_gtk() {
+  local d; local IFS=:
+  for d in ${GI_TYPELIB_PATH:-}; do [ -e "$d/Gtk-4.0.typelib" ] && return 0; done
+  return 1
+}
+
+if ! has_gtk && command -v ward >/dev/null 2>&1; then
   wrapper=$(readlink -f "$(command -v ward)")
   env_src=$(mktemp)
   grep -v '^exec ' "$wrapper" > "$env_src" 2>/dev/null || true
