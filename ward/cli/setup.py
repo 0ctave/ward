@@ -317,7 +317,7 @@ def cmd_emitter(args) -> int:
         ui.info(f"IR mean: on {res.on_mean:.0f}, off {res.off_mean:.0f}, delta {res.delta:.0f}; toggle latency {res.latency_ms} ms")
         (ui.ok if res.usable else ui.warn)(res.reason)
         if probe.is_root() or "WARD_ETC" in os.environ:
-            cfg["liveness"]["shadow_toggle_ms"] = res.latency_ms if res.usable else -1
+            cfg["liveness"]["shadow_toggle_ms"] = res.latency_ms     # too slow is saved too (the engine ignores it), so it is not offered again
             cfgmod.save(cfg)
             ui.ok(f"liveness.shadow_toggle_ms = {cfg['liveness']['shadow_toggle_ms']} written" + (" — the shadow-test voter is now active (shadow_test = auto)" if res.usable else ""))
         else:

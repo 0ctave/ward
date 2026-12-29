@@ -11,7 +11,8 @@ import statistics
 import time
 from pathlib import Path
 
-_KV = re.compile(r"(\w+)=('(?:[^'\\]|\\.)*'|\S+)")
+# detail is written with repr(): double-quoted when the text itself holds a single quote (OSError messages do)
+_KV = re.compile(r"""(\w+)=('(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|\S+)""")
 
 
 def parse(line: str) -> dict | None:
@@ -22,11 +23,11 @@ def parse(line: str) -> dict | None:
     ts, _, rest = line.partition(" ")
     row: dict = {"time": ts}
     for k, v in _KV.findall(rest):
-        if v.startswith("'"):
+        if v[0] in "'\"":
             try:
                 v = shlex.split(v)[0]
             except ValueError:
-                v = v.strip("'")
+                v = v.strip(v[0])
         row[k] = v
     row["accepted"] = row.get("result") == "accept"
     row["reason"] = row.get("result", "?").split(":")[0]

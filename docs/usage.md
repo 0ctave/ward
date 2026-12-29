@@ -17,11 +17,16 @@ Open **Ward** from your applications, or run `ward`. It runs as **you**; anythin
 system (register a face, enable PAM, the keyring) asks for the admin password through the standard
 prompt. Five pages:
 
-- **Overview** — an on/off switch for face unlock, a reliability verdict, a *Test unlock* button, and
-  anything that needs fixing. On first run it leads with **Set up Ward → Start setup**.
+- **Overview** — an on/off switch for face unlock; then each place you use it (login and lock screen,
+  `sudo`, admin prompts) with its last unlock, its last failure and why, and how many of your recent
+  attempts worked, or that only your password works there; a *Test unlock* button; what would make it better; and every health check. On first
+  run it leads with **Set up Ward → Start setup**.
 - **People** — you and anyone else who can unlock this login: register, re-enrol, add
   glasses/headset conditions, remove.
-- **Reliability** — success rate by light, service and person; why attempts failed; the recent log.
+- **Reliability** — your last 50 attempts at a glance; why some failed, most common first, with what
+  helps, a button that fixes it when there is one, and when it happened; success by light and by place.
+  **All attempts** lists each one by day. Times Ward did not look because a setting said so (a
+  password-only place, the first login) are listed there but never counted as failures.
 - **Settings** — security policy, behaviour, keyring, the fast resident engine.
 - **Advanced** — the setup wizard, the lab, maintenance.
 
@@ -87,7 +92,7 @@ within `security.lockout_minutes` (default 15).
 **See what's happening:**
 ```bash
 ward log -n 10            # every attempt: distances, liveness votes, time, why it fell back
-ward log --summary        # accept rate, median/p90 time, reasons, per service
+ward log --summary        # accept rate, median/p90 time, reasons with what helps, per service
 ward doctor               # the full health check, with a fix for each issue
 ```
 

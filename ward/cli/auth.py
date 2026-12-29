@@ -163,9 +163,17 @@ def cmd_log(args) -> int:
                 + ("" if s["median_accept_ms"] <= 800 else "   (target < 800 ms — see docs/ROADMAP.md §1)"))
         if s["ir_median"] is not None:
             ui.info(f"IR distance on accepts: median {s['ir_median']} (gate {cfgmod.load()['recognition']['certainty']})")
-        from .. import reasons as _reasons
+        from .. import history, reasons as _reasons
+        cfg = cfgmod.load(); counted = rows[-n:] if n else rows
         for reason, cnt in s["reasons"].items():
             ui.info(f"{reason:<10} {cnt:>3}  {_reasons.label(reason)}")
+            # what helps depends on the security level of the places where it failed (sudo is strict)
+            where = [history.seen(r, cfg) for r in counted if not r["accepted"] and r["reason"] == reason]
+            helps = _reasons.advice(reason, where)
+            if helps:
+                ui.tip(helps)
+            for f in _reasons.fixes(reason, cfg, where):
+                ui.tip(f"{f.title}: sudo ward {' '.join(f.argv)}")
         for svc, d in s["services"].items():
             ui.info(f"{svc:<14} {d['accepted']}/{d['attempts']} accepted")
         if s["learned"]:

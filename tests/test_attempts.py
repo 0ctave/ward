@@ -49,6 +49,13 @@ class Parse(unittest.TestCase):
 
 
 class DarkFlag(unittest.TestCase):
+    def test_a_detail_that_holds_a_quote_keeps_its_service(self):
+        """repr() switches to double quotes for such a text (every OSError message has one)."""
+        from ward.engine.auth import Outcome
+        for detail in ("via sudo; [Errno 13] Permission denied: '/etc/ward/x'", "via sudo; it's \"busy\" result=accept user=x"):
+            r = attempts.parse(Outcome(False, "store", "alex", detail=detail).logline())
+            self.assertEqual((r["service"], r["reason"], r["user"], r["accepted"]), ("sudo", "store", "alex", False), detail)
+
     def test_service_and_dark_parse_together(self):
         from ward import attempts
         r = attempts.parse("2026-10-22T23:01:29 user=o result=accept ir=0.31 frames=3 t=1500ms detail='via sudo; ir-only (dark)'")

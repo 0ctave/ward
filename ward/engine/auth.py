@@ -413,7 +413,8 @@ class Engine:
                     return out
                 # recognised but liveness is holding: tell the user what would help
                 still = any(v.result == Result.ABSTAIN and v.voter == motion.NAME and "still" in v.reason for v in votes)
-                self.emit("hold", still=still, votes=votes)
+                # the hint the UI shows for `still` is "move your head": only say it where movement counts
+                self.emit("hold", still=still and not pol["need_strong_voter"], votes=votes)
                 # the motion voter needs the user to actually move, and the base window_ms is tuned for
                 # the fast accept — too short to see the "move your head" hint AND act on it. Once we have
                 # recognised the user but motion is holding on a still head, extend the window to the full

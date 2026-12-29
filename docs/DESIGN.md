@@ -667,6 +667,8 @@ sudo ward-auth                   the engine (PAM calls this; also runnable by ha
 
 `attempts.py` parses the log lines back into typed rows. `ward log` prints coloured one-liners; `--summary` gives accept rate, median/p90 time (median time to accept flagged above 800 ms), IR distance median against the gate, failure reasons, per-service counts, learned-model count and liveness FAILs; `--follow` tails; `--json` for scripts. `doctor` shows the last-20 summary. Reading needs group `adm` or root.
 
+`reasons.py` is the one map from a failure reason to its plain label, what helps, and the command that fixes it; `ward log --summary` and the manager's Overview and Reliability pages all use it. What helps depends on the security level in force at the place that failed: `strict` (the default for sudo and admin prompts) needs a strong voter and the colour camera, so "move your head" is advised only where `accept_votes` would count a motion PASS. The hint shown *during* an attempt follows the same rule (`Engine` reports `still` only when movement can help). `history.py` shapes the rows for the two pages (places, causes, rates, days) without GTK. Rows where a setting told ward not to look (`policy`, `login`, `ssh`) are not attempts there and never lower a rate, and Overview also leaves out test unlocks; a place where no face can unlock (level `off`, or `strict` with only an infrared camera) says so instead of showing a rate; `--summary` still counts every row.
+
 ## 12a. The lab (measurement instrument)
 
 `ward lab` runs the pipeline continuously and shows every intermediate quantity — raw and

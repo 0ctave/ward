@@ -1,0 +1,1 @@
+- Ward no longer tells you to move your head at `sudo` and admin prompts, where movement is not accepted (they use the `strict` level by default). The app, `ward log --summary` and the message during an attempt now say what helps at that place.

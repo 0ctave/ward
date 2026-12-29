@@ -59,6 +59,10 @@ CSS = b"""
 .fu-banner.info { background-color: alpha(currentColor, 0.06); }
 .fu-progress trough { min-height: 4px; }
 .fu-progress progress { min-height: 4px; }
+.fu-panel { padding: 18px; }
+.fu-tick { min-width: 4px; border-radius: 3px; background: alpha(currentColor, 0.50); }
+.fu-tick.failed { background: @error_color; }
+.fu-rate trough, .fu-rate progress { min-height: 6px; border-radius: 3px; }
 .fu-cue-word { font-size: 22px; font-weight: 700; color: white; text-shadow: 0 1px 6px rgba(0,0,0,0.7);
                background: alpha(black, 0.35); border-radius: 999px; padding: 6px 18px; }
 .fu-dot { font-size: 10px; opacity: 0.35; }
