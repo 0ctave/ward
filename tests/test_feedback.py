@@ -39,7 +39,7 @@ class Messages(unittest.TestCase):
 class Channels(unittest.TestCase):
     def test_pam_channel_prints_lines_to_stdout(self):
         out, err = io.StringIO(), io.StringIO()
-        fb = feedback.Feedback("octave", {"notify": "off"}, err=err, out=out, env={"PAM_TYPE": "auth", "PAM_SERVICE": "gdm-password"})
+        fb = feedback.Feedback("octave", {"notify": "off"}, err=err, out=out, env={"PAM_TYPE": "auth", "PAM_SERVICE": "sddm"})
         fb.start()
         fb.event("face")
         fb.event("hold", still=False)
@@ -49,6 +49,26 @@ class Channels(unittest.TestCase):
         lines = out.getvalue().splitlines()
         self.assertEqual(lines, [feedback.LOOKING, feedback.HOLD, feedback.HOLD_STILL, feedback.result_text("no-match")])
         self.assertEqual(err.getvalue(), "")
+
+    def _gdm(self):
+        out = io.StringIO()
+        return out, feedback.Feedback("octave", {"notify": "off"}, err=io.StringIO(), out=out,
+                                      env={"PAM_TYPE": "auth", "PAM_SERVICE": "gdm-password"})
+
+    def test_gnome_accept_sends_no_message(self):
+        """gnome-shell shows each PAM line for 2 s and unlocks only when the queue is empty."""
+        out, fb = self._gdm()
+        fb.start(); fb.event("face"); fb.event("hold", still=False); fb.event("hold", still=True)
+        fb.finish(_accept())
+        self.assertEqual(out.getvalue(), "")
+
+    def test_gnome_still_gets_failures_and_a_lasting_hint(self):
+        out, fb = self._gdm()
+        fb.start(); fb.event("hold", still=True)
+        fb._still_since -= feedback.HINT_AFTER_S      # the head has stayed still
+        fb.event("hold", still=True); fb.event("hold", still=True)
+        fb.finish(Outcome(False, "no-match", "octave", 0.51, elapsed_ms=2500))
+        self.assertEqual(out.getvalue().splitlines(), [feedback.HOLD_STILL, feedback.result_text("no-match")])
 
     def test_reposition_hint_reaches_the_pam_channel(self):
         out, err = io.StringIO(), io.StringIO()

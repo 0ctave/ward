@@ -1,0 +1,1 @@
+- GNOME lock screen: unlocking no longer waits about 2-4 s after your face is recognised. GNOME shows every login message for at least 2 s before it unlocks, so ward now only sends the ones you need to act on

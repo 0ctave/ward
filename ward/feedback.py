@@ -30,6 +30,12 @@ LOOKING = "Looking for your face…"
 HOLD_STILL = "Face recognised — move your head a little"      # motion voter needs movement
 HOLD = "Face recognised — checking liveness…"
 REPOSITION = "Move back a little — too close to the IR camera"  # fixed bright emitter blows a close face
+# GNOME's greeter and lock screen (PAM services gdm-*) queue every PAM message, show each for at least
+# 2 s (USER_READ_TIME_MIN in gnome-shell's gdm code) and hold the desktop back until the queue is empty.
+# "Looking…" + "Face recognised" therefore made every unlock take 4 s however fast the engine was, so
+# there only lines the user must act on are sent: a hint (once it has stayed true for a moment) or a failure.
+MESSAGE_PACED = "gdm"
+HINT_AFTER_S = 0.8
 RESULT = {
     "accept": "Face recognised",
     "no-face": "No face seen — enter your password",
@@ -134,6 +140,8 @@ class Feedback:
                 self._own_tty = f; self.err = f; self.tty = True
         self.pam = (not self.tty) and "PAM_TYPE" in self.env
         self.colour = self.tty and self.env.get("NO_COLOR") is None
+        self.paced = self.service.startswith(MESSAGE_PACED)   # each line shown costs the unlock 2 s
+        self._still_since: float | None = None
         self.spinner: _Spinner | None = None
         self.hold_said: list[str] = []
         self.lines: list[str] = []          # what went to the PAM channel (tests, verbose)
@@ -188,7 +196,8 @@ class Feedback:
         if self.tty:
             self.spinner = _Spinner(self.err, self.colour)
             self.spinner.start()
-        self._pam_line(LOOKING)
+        if not self.paced:
+            self._pam_line(LOOKING)
 
     def event(self, kind: str, **kw) -> None:
         """Engine progress: 'face' (first face seen), 'hold' (recognised, liveness pending; still=bool),
@@ -196,6 +205,14 @@ class Feedback:
         if kind == "hold":
             # said at most twice: the generic line, then the "move" hint once motion reports a still head
             text = HOLD_STILL if kw.get("still") else HOLD
+            if self.paced:
+                if not kw.get("still"):
+                    return
+                now = time.monotonic()
+                if self._still_since is None:
+                    self._still_since = now
+                if now - self._still_since < HINT_AFTER_S:
+                    return                         # most holds clear within a frame or two: don't pay for a hint
             if text in self.hold_said or (len(self.hold_said) >= 1 and text == HOLD):
                 return
             self.hold_said.append(text)
@@ -219,7 +236,7 @@ class Feedback:
                     self._term_line(f"✔ {text} · {_detail(outcome)}", "32")
                 else:
                     self._term_line(f"✘ {text}", "33")
-        elif text:
+        elif text and not (self.paced and outcome.accepted):   # the desktop appearing is the confirmation
             self._pam_line(text)
         self.notify(outcome)
         if self._own_tty is not None:
