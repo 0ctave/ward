@@ -25,6 +25,13 @@ here=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
 repo=$(dirname "$here")
 py=${WARD_GTK_PYTHON:-}
 
+# A GNOME session exports a GI_TYPELIB_PATH of its own that has no GTK in it: look for GTK, not for the variable.
+has_gtk() {
+  local d; local IFS=:
+  for d in ${GI_TYPELIB_PATH:-}; do [ -e "$d/Gtk-4.0.typelib" ] && return 0; done
+  return 1
+}
+
 if command -v ward >/dev/null 2>&1; then
   wrapper=$(readlink -f "$(command -v ward)")
   wrapped="${wrapper%/*}/.ward-wrapped"
@@ -42,7 +49,7 @@ if command -v ward >/dev/null 2>&1; then
   # Borrow the GTK typelib env (GI_TYPELIB_PATH, GDK, XDG…) only when the shell doesn't already have
   # one, so GUI commands find Adw on NixOS without clobbering a working system env elsewhere. Under
   # sudo the shell's GI_TYPELIB_PATH is stripped, so this runs and the GUI works as root.
-  if [ -z "${GI_TYPELIB_PATH:-}" ]; then
+  if ! has_gtk; then
     env_src=$(mktemp)
     grep -v '^exec ' "$wrapper" > "$env_src" 2>/dev/null || true
     # shellcheck disable=SC1090
