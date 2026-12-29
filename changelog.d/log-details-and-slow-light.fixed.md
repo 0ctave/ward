@@ -1,0 +1,2 @@
+- An attempt whose log line holds a quoted file name (a camera or face file that could not be opened) is now counted under the place it happened, not as an attempt with no place.
+- An infrared light that proves too slow for the light check is remembered, so Ward no longer keeps offering to set it up.

@@ -143,6 +143,19 @@ class Profiles(unittest.TestCase):
         out = run_auth("pb", frames_dir(spectra=("ir",)), {"liveness": {"require_liveness_when_available": False}})
         self.assertTrue(out.accepted, out.logline())
 
+    def test_move_your_head_is_only_asked_where_it_counts(self):
+        """The during-attempt hint: at the strict level (sudo by default) a motion PASS does not unlock."""
+        from ward.engine.auth import Engine
+        enrolled_store("hint")
+        off = {"liveness": {"cross_spectrum": False, "antispoof_cnn": False}}
+        for service, asked in (("gdm-password", True), ("sudo", False)):
+            holds = []
+            with mock.patch.object(Engine, "emit", lambda self, kind, **kw: holds.append(kw["still"]) if kind == "hold" else None), \
+                 mock.patch.dict(os.environ, {"PAM_SERVICE": service}):
+                out = run_auth("hint", frames_dir(), off)
+            self.assertEqual(out.reason, "liveness", out.logline())
+            self.assertTrue(holds); self.assertEqual(any(holds), asked, service)
+
     def test_profile_c_rgb_only_degrades_honestly(self):
         """RGB only: cross-spectrum and shadow cannot vote; with a still face only motion could,
         so the default rule holds (liveness required) → 'liveness', never a crash; with the

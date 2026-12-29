@@ -34,7 +34,7 @@ class DoctorAuthUser(unittest.TestCase):
              mock.patch("ward.client._human_user", lambda: "nobody-xyz"):
             rep = health.collect(user="nobody-xyz")
         access = next(s for s in rep["sections"] if s.key == "access")
-        self.assertTrue(any("no enrolled face" in i.text and i.fix == ["enroll", "--fresh"] for i in access.items))
+        self.assertTrue(any("no registered face" in i.text and i.fix == ["enroll", "--fresh"] for i in access.items))
 
 
 class Health(unittest.TestCase):
@@ -52,7 +52,7 @@ class Health(unittest.TestCase):
                     self.assertIsInstance(it.fix, list); self.assertTrue(all(isinstance(x, str) for x in it.fix))
         self.assertIsInstance(health.problems(rep), int)
         faces = next(s for s in rep["sections"] if s.key == "faces")
-        self.assertTrue(any(it.fix == ["enroll"] or "root" in it.text for it in faces.items))   # no store → enrol, or root needed
+        self.assertTrue(any(it.fix == ["enroll"] or "admin password" in it.text for it in faces.items))   # no store → enrol, or root needed
 
     def test_missing_dlib_recogniser_is_a_failure_not_a_note(self):
         from unittest import mock
@@ -61,7 +61,7 @@ class Health(unittest.TestCase):
         with mock.patch.object(detect, "dlib", None):             # Debian/Ubuntu/Fedora: no python3-dlib
             rep = health.collect(user="nobody-here", cfg=cfg, probe_cameras=False)
         eng = next(s for s in rep["sections"] if s.key == "engine")
-        bad = [it for it in eng.items if "python3-dlib is MISSING" in it.text]
+        bad = [it for it in eng.items if "dlib recogniser is not installed" in it.text]
         self.assertTrue(bad and bad[0].level == "fail" and bad[0].fix == ["recogniser", "install", "-y"])
 
     def test_rgb_only_profile_advice(self):
@@ -70,16 +70,40 @@ class Health(unittest.TestCase):
         rep = health.collect(user="nobody-here", cfg=cfg)
         self.assertEqual(rep["profile"], "C")
         eng = next(s for s in rep["sections"] if s.key == "engine")
-        self.assertTrue(any(it.level == "ok" and "anti-spoof CNN" in it.text for it in eng.items))   # bundled voter
+        self.assertTrue(any(it.level == "ok" and "photo check" in it.text for it in eng.items))   # bundled voter
         cfg["liveness"]["antispoof_cnn"] = False
         rep = health.collect(user="nobody-here", cfg=cfg)
         eng = next(s for s in rep["sections"] if s.key == "engine")
         self.assertTrue(any(it.fix == ["antispoof", "on"] for it in eng.items))
-        self.assertTrue(any("still face" in it.text and it.fix and it.fix[0] == "tune" for it in eng.items))
+        self.assertTrue(any("move your head" in it.text and it.fix and it.fix[0] == "tune" for it in eng.items))
         cfg["liveness"]["require_liveness_when_available"] = False
         rep = health.collect(user="nobody-here", cfg=cfg)
         eng = next(s for s in rep["sections"] if s.key == "engine")
-        self.assertTrue(any("recognition alone" in it.text for it in eng.items))
+        self.assertTrue(any("good match is enough" in it.text for it in eng.items))
+
+
+    def test_the_same_step_is_never_offered_twice(self):
+        """Infrared only: the light section and the real-person check ask for the same step, so the app can merge them."""
+        import copy
+        from ward.engine import config
+        for unit, ms, want in ((0, -1, ["emitter", "probe"]), (5, -1, ["emitter", "toggle-bench"]), (5, 400, None)):
+            cfg = copy.deepcopy(config.DEFAULTS); cfg["cameras"]["ir"] = "usb:0000:0000:02"
+            cfg["emitter"].update(unit=unit, selector=2, on="25", off="0"); cfg["liveness"]["shadow_toggle_ms"] = ms
+            rep = health.collect(user="nobody-here", cfg=cfg)
+            fixes = [i.fix for s in rep["sections"] for i in s.items if i.fix and i.fix[0] == "emitter"]
+            self.assertEqual({tuple(f) for f in fixes}, {tuple(want)} if want else set(), (unit, ms))
+
+    def test_settings_can_still_find_the_keyring_state(self):
+        """app_window._settings reads the keyring state out of these texts (see `ks` there)."""
+        from unittest import mock
+        from ward.engine import keyring, pam
+        on = {"enabled": True, "native": True, "current": True, "howdy": False}
+        for enrolled, want in ((True, "ok"), (None, "needs root"), (False, "warn")):
+            with mock.patch.object(pam, "status", lambda: dict(on)), mock.patch.object(keyring, "disabled_keyring_lines", lambda: ["x"]), \
+                 mock.patch.object(keyring, "status", lambda u, e=enrolled: {"enrolled": e, "kind": "host"}):
+                rep = health.collect(user="nobody-here")
+            its = [i for s in rep["sections"] if s.key == "access" for i in s.items if "keyring" in i.text and "commented out" not in i.text]
+            self.assertTrue(its); self.assertTrue(want == its[0].level or want in its[0].text, its[0])
 
 
 class Privileges(unittest.TestCase):
@@ -173,19 +197,6 @@ class Manage(unittest.TestCase):
         self.assertEqual([p["name"] for p in ppl], ["u", "Alice"])
         self.assertTrue(ppl[0]["owner"]); self.assertEqual(ppl[0]["models"], {"ir": 2, "rgb": 1})
         self.assertEqual(ppl[0]["conditions"], ["glasses"]); self.assertEqual(ppl[1]["accepts"], 1)
-
-    def test_reliability_verdicts_and_advice(self):
-        from ward import appdata as manage
-        self.assertEqual(manage.reliability([])["verdict"], "unknown")
-        good = manage.reliability([self._row(True)] * 20)
-        self.assertEqual(good["verdict"], "good"); self.assertEqual(good["overall"]["rate"], 1.0)
-        bad = manage.reliability([self._row(True)] * 5 + [self._row(False, "no-match")] * 5 + [self._row(False, "liveness")] * 4)
-        self.assertEqual(bad["verdict"], "poor")
-        argvs = [a for _, a in bad["advice"] if a]
-        self.assertIn(["enroll", "--fresh", "--selfcheck"], argvs); self.assertIn(["emitter", "toggle-bench"], argvs)
-        night = manage.reliability([self._row(True)] * 10 + [self._row(False, "no-match", dark=True)] * 4)
-        self.assertEqual(night["night"]["attempts"], 4); self.assertIn(["emitter", "probe"], [a for _, a in night["advice"]])
-        self.assertEqual(manage.reliability([self._row(False, "no-match")] * 80 + [self._row(True)] * 50)["overall"]["rate"], 1.0)   # last 50 only
 
 
 class SetupWizard(unittest.TestCase):

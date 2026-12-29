@@ -1,0 +1,3 @@
+- The app's Overview now shows each place you use face unlock (login and lock screen, `sudo`, admin prompts) with its last unlock, its last failure and why, and your recent attempts as bars.
+- The app's Reliability page now lists why attempts failed, most common first, with what helps, a button that fixes it and when it happened. Single attempts moved to **All attempts**, grouped by day.
+- Health checks in the app are written in plain words.

@@ -124,6 +124,27 @@ class Bench(unittest.TestCase):
         r = emitter.toggle_bench(em, read, cycles=2, frames_per_state=8, fps=30)
         self.assertFalse(r.usable); self.assertGreater(r.latency_ms, emitter.SHADOW_MAX_LATENCY_MS)
 
+    def test_a_slow_light_is_remembered(self):
+        """Saved as measured: the light check stays off, and the app stops offering to set it up."""
+        import copy
+        from types import SimpleNamespace
+        from unittest import mock
+        from ward import reasons
+        from ward.cli import setup
+        from ward.engine import capture, config
+        cfg = copy.deepcopy(config.DEFAULTS); cfg["cameras"]["ir"] = "a"; cfg["emitter"].update(unit=4, selector=2, on="1", off="0")
+        cam = SimpleNamespace(path="/dev/videoX", is_ir=True, describe=lambda: "x")
+        slow = emitter.BenchResult(on_mean=90, off_mean=10, latency_ms=200)
+        saved = []
+        with mock.patch.object(config, "load", lambda *a: cfg), mock.patch.object(config, "save", saved.append), \
+             mock.patch.object(config, "camera_paths", lambda c: ({"ir": "/dev/videoX"}, [])), mock.patch.object(setup.cameras, "list_cameras", lambda: [cam]), \
+             mock.patch.object(setup.cameras, "pick_pair", lambda c: (cam, None)), mock.patch.object(capture, "Capture", mock.MagicMock()), \
+             mock.patch.object(emitter, "Emitter", mock.MagicMock()), mock.patch.object(emitter, "toggle_bench", lambda *a: slow), \
+             mock.patch.object(setup.probe, "is_root", lambda: True):
+            self.assertEqual(setup.cmd_emitter(SimpleNamespace(action="toggle-bench")), 1)
+        self.assertEqual(saved[0]["liveness"]["shadow_toggle_ms"], 200)
+        self.assertEqual(reasons.fixes("liveness", saved[0]), []); self.assertFalse(reasons.strong_check(saved[0]))
+
     def test_no_brightness_change_is_reported(self):
         em, read, _ = self._sim(delay_frames=1, on_level=40, off_level=35)
         r = emitter.toggle_bench(em, read, cycles=2, frames_per_state=6)

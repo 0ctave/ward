@@ -11,13 +11,14 @@ import os
 import re
 import subprocess
 import threading
+from datetime import datetime
 from types import SimpleNamespace
 
 import gi
 gi.require_version("Gtk", "4.0"); gi.require_version("Adw", "1")
 from gi.repository import Adw, GLib, Gtk  # noqa: E402
 
-from . import __version__, appdata, appui, attempts as att, health  # noqa: E402,F401
+from . import __version__, appdata, appui, attempts as att, health, history  # noqa: E402,F401
 from .app import (  # noqa: E402,F401
     CAMERA_CMDS, CONDITIONS, ENROL, PROFILE_TEXT, child_env, describe_stats, setup_steps, ward_cmd, priv_cmd, strip_ansi,
 )
@@ -173,9 +174,6 @@ class Runner:
 
 def level_icon(level: str) -> str:
     return {"ok": "emblem-ok-symbolic", "warn": "dialog-warning-symbolic", "fail": "dialog-error-symbolic"}.get(level, "dialog-information-symbolic")
-
-
-VERDICT = {"good": ("Reliable", "ok"), "fair": ("Sometimes fails", "warn"), "poor": ("Unreliable", "bad"), "unknown": ("Not enough data", "")}
 
 
 class App(Adw.Application):
@@ -736,16 +734,58 @@ class App(Adw.Application):
     def _n_people(self):
         return None if self.people is None else len(self.people)
 
+    # ---- overview and reliability (what they say comes from history.py and reasons.py)
+    def _strip(self, rows, height, grow=True):
+        """One bar per attempt, oldest first. A failure is taller as well as red, so colour is not the only cue."""
+        now = datetime.now()
+        box = Gtk.Box(accessible_role=Gtk.AccessibleRole.IMG, spacing=2, homogeneous=grow, valign=Gtk.Align.CENTER)
+        for r in rows:
+            t = Gtk.Box(valign=Gtk.Align.END); t.add_css_class("fu-tick")
+            t.set_size_request(-1 if grow else 6, int(height * 0.55) if r["accepted"] else height)
+            if not r["accepted"]:
+                t.add_css_class("failed")
+            t.set_tooltip_text(f"{history.cap(history.when(r, now))}: {history.outcome(r)}")
+            box.append(t)
+        box.update_property([Gtk.AccessibleProperty.LABEL], [history.strip_text(rows, now)])
+        return box
+
+    def _text(self, text, *classes, wrap=True):
+        lb = Gtk.Label(label=text, xalign=0, wrap=wrap)
+        for c in classes:
+            lb.add_css_class(c)
+        return lb
+
+    def _count(self, text):
+        lb = self._text(text, "numeric", wrap=False); lb.set_width_chars(8); lb.set_xalign(1); return lb
+
+    def _log_row(self, group):
+        self._row(group, "Ward cannot read its record of attempts", f"Your account may not open {cfgmod.LOG_PATH}. Join the group that owns it "
+                  "(adm or wheel), then log out and in again. Face unlock itself is not affected.", "dialog-warning-symbolic")
+
+    def _help_fix(self, fix):
+        """A cause's fix button. run_fix() handles the special cases; two more are known from Advanced."""
+        argv = list(fix)
+        if argv[:1] == ["setup"]:
+            return self.run_cmd(argv)                    # only the camera search, not the whole wizard
+        if argv == ["emitter", "probe"]:                 # find the light's switch, then time it
+            self.runner.run(argv, on_done=lambda rc: self.run_cmd(["emitter", "toggle-bench"]) if rc == 0 else self.refresh())
+            return
+        self.run_fix(argv)
+
     def _overview(self, rep):
         p = self.pages["overview"]; self._clear(p)
-        rel = appdata.reliability(rep["rows"], self._n_people())
-        on = rep.get("pam")
-        if not on:                                   # not set up yet → lead straight into the guided wizard
-            g0 = self._group(p, "Get started", "Set up face unlock in a few guided steps — right here in this window.")
-            self._row(g0, "Set up Ward", "cameras → infrared → register your face → turn on", "system-run-symbolic",
-                      "Start setup", lambda: self.start_setup_wizard(), style="suggested-action")
-        g = self._group(p, "Face unlock", f"Login, sudo and system prompts for {rep['user']}")
-        sw = Gtk.Switch(active=bool(on)); sw.set_valign(Gtk.Align.CENTER)
+        now = datetime.now()
+        on = bool(rep.get("pam"))
+        rows = history.of_user(rep["rows"], rep["user"])
+        known = history.registered(rep, self.people, rows)
+        setup = known is False or (not on and known is None)
+        if setup:                                    # not set up yet → lead straight into the guided wizard
+            g = self._group(p, "Get started", "Nobody is registered yet, so every prompt asks for the password." if on else
+                            "Set up face unlock in a few guided steps, right here in this window.")
+            self._row(g, "Set up Ward", "Find the cameras, register your face, then turn face unlock on.", "system-run-symbolic",
+                      "Start setup", self.start_setup_wizard, style="suggested-action")
+        g = self._group(p, "")
+        sw = Gtk.Switch(active=on); sw.set_valign(Gtk.Align.CENTER)
 
         def toggled(s, _p):
             if s.get_active():
@@ -755,30 +795,72 @@ class App(Adw.Application):
                     self.start_setup_wizard(); return
                 self.run_cmd(["pam", "enable"]); return
             s.handler_block(hid); s.set_active(True); s.handler_unblock(hid)   # only flips once confirmed
-            self.confirm("Turn face unlock off?", "ward is removed from the login stack; passwords only. Nothing else changes.", "Turn off",
+            self.confirm("Turn face unlock off?", "Login, sudo and admin prompts will ask for your password only. Registered faces are kept.", "Turn off",
                          lambda: self.run_cmd(["pam", "disable"]))
         hid = sw.connect("notify::active", toggled)
-        # keep the switch live while OFF only if the owner is already enrolled (a quick re-enable);
-        # on first run / nobody enrolled the 'Start setup' card above is the single entry point
-        if not on and not (self.people and any(x["owner"] and x["models"] for x in self.people)):
+        # while off, the switch works only once a face is registered (a quick way back on);
+        # before that the 'Start setup' card above is the single entry point
+        if not on and known is not True:
             sw.set_sensitive(False)
-            sw.set_tooltip_text("Register a face first — use the “Set up Ward” card above")
-        self._row(g, "On" if on else "Off", "your password always works as well — a failed face check falls back to it", "system-lock-screen-symbolic", suffix=sw)
-        text, cls = VERDICT[rel["verdict"]]
-        self._row(g, text, describe_stats(rel["overall"]) + " · recent attempts", "emblem-ok-symbolic" if cls == "ok" else "dialog-warning-symbolic",
-                  "Test unlock", self.test_unlock, style="flat")
-        if self.people is not None:
-            names = ", ".join(x["name"] for x in self.people) or "nobody yet"
-            self._row(g, "People", names, "system-users-symbolic", "Manage", lambda: self.stack.set_visible_child_name("people"), style="flat")
-        todo = [(s, it) for s in rep["sections"] for it in s.items if it.level in ("warn", "fail")]
-        g = self._group(p, "To fix" if todo else "Checks", "" if todo else "Nothing needs attention.")
-        for s, it in todo:
-            self._row(g, it.text, s.title, level_icon(it.level), (it.fix_label or "Fix") if it.fix else None,
-                      (lambda fix=it.fix: self.run_fix(fix)) if it.fix else None, style="suggested-action")
-        ex = Adw.ExpanderRow(title="All checks", subtitle=f"{sum(len(s.items) for s in rep['sections'])} items")
+            sw.set_tooltip_text("Register a face first, with “Set up Ward” above")
+        self._row(g, "Face unlock is on" if on else "Face unlock is off",
+                  "Your password always works too." if on else "Every prompt asks for your password.", "avatar-default-symbolic", suffix=sw)
+        self._overview_places(p, rep, rows, on, known, now)
+        self._overview_todo(p, rep, on, setup)
+
+    def _overview_places(self, p, rep, rows, on, known, now):
+        real = history.visits(rows)[-history.WINDOW:]
+        locked = history.log_problem(cfgmod.LOG_PATH)
+        if not real and not locked and (not on or known is False):
+            return                                   # nothing to report and nowhere it could work yet
+        n = len(real)
+        counts = f"Counts are from your last {history.count_of(n, 'attempt')}."
+        bars = f"Bars show the last {history.STRIP} in each place; a tall red bar is a failure." if n > history.STRIP else "A tall red bar is a failure."
+        desc = "" if locked else f"Face unlock is off now. {counts}" if not on else \
+            "Lock your screen and unlock it with your face, or use Test unlock." if not n else \
+            counts if all(r["accepted"] for r in real) else f"{counts} {bars}"
+        g = self._group(p, "Where you use it", desc)
+        if on and known is not False and hasattr(g, "set_header_suffix"):      # libadwaita 1.1
+            test = self._button("Test unlock", self.test_unlock, style=""); test.set_margin_start(12); g.set_header_suffix(test)
+        if locked:
+            self._log_row(g)
+        for c in history.place_cards(rows, rep["cfg"], history.screens_here(), now):
+            if locked and not c.password_only:
+                continue
+            r = self._row(g, c.place.title, "\n".join(c.lines), c.place.icon,
+                          "Change" if c.password_only else None, lambda: self.stack.set_visible_child_name("settings"))
+            if c.attempts and not c.password_only:
+                r.add_suffix(self._strip(c.recent, 24, grow=False)); r.add_suffix(self._count(f"{c.accepted} of {c.attempts}"))
+
+    def _overview_todo(self, p, rep, on, setup):
+        """What would make face unlock better, then every check. Left out here: what another row of this
+        page already says (the setup card, the switch, the counts per place)."""
+        done = ("setup", "enroll", "pam", "emitter", "antispoof", "recogniser", "keyring") if setup else () if on else ("pam",)
+        todo, said = [], {}                              # said: fix → its row; two checks can ask for the same one
         for s in rep["sections"]:
             for it in s.items:
-                r = Adw.ActionRow(title=GLib.markup_escape_text(it.text), subtitle=GLib.markup_escape_text(s.title))
+                key = tuple(it.fix) if it.fix else it.text
+                if it.level not in ("warn", "fail") or s.key == "attempts" or (it.fix and it.fix[0] in done and it.fix[1:] != ["repair"]):
+                    continue
+                if key in said:
+                    said[key][2] = f"{said[key][2]} {it.detail}".strip()
+                    continue
+                said[key] = [s, it, it.detail]; todo.append(said[key])
+        todo.sort(key=lambda x: x[1].level != "fail")    # broken first; the sort keeps the rest in order
+        g = self._group(p, "Make it better") if todo else None
+        for i, (s, it, detail) in enumerate(todo):
+            r = self._row(g, it.text, detail or s.title, level_icon(it.level), (it.fix_label or "Fix") if it.fix else None,
+                      (lambda fix=it.fix: self._help_fix(fix) if fix[0] == "emitter" else self.run_fix(fix)) if it.fix else None,
+                      style="flat" if i or setup else "suggested-action")
+            if hasattr(r, "set_subtitle_lines"):
+                r.set_subtitle_lines(0)                  # a narrow window must not cut the explanation
+        g = self._group(p, "")
+        bad = health.problems(rep)
+        ex = Adw.ExpanderRow(title="All checks", subtitle=history.count_of(sum(len(s.items) for s in rep["sections"]), "item") + ", "
+                             + ("nothing needs attention" if not bad else f"{bad} need{'s' if bad == 1 else ''} attention"))
+        for s in rep["sections"]:
+            for it in s.items:
+                r = Adw.ActionRow(title=GLib.markup_escape_text(it.text), subtitle=GLib.markup_escape_text(s.title + (f": {it.detail}" if it.detail else "")))
                 r.add_prefix(Gtk.Image.new_from_icon_name(level_icon(it.level))); ex.add_row(r)
         g.add(ex)
 
@@ -845,41 +927,124 @@ class App(Adw.Application):
 
     def _reliability(self, rep):
         p = self.pages["reliability"]; self._clear(p)
-        rows = rep["rows"]
-        rel = appdata.reliability(rows, self._n_people())
-        text, cls = VERDICT[rel["verdict"]]
-        g = self._group(p, "How well it works", "From the last 50 attempts in the log. Every attempt falls back to the password on failure.")
-        pill = appui._pill(text, cls); pill.set_valign(Gtk.Align.CENTER)
-        self._row(g, text, describe_stats(rel["overall"]), "emblem-ok-symbolic" if cls == "ok" else "dialog-warning-symbolic", suffix=pill)
-        self._row(g, "In daylight", describe_stats(rel["day"]), "weather-clear-symbolic")
-        self._row(g, "In the dark (IR only)", describe_stats(rel["night"]), "weather-clear-night-symbolic")
-        for svc, s in (rel["services"].items() if len(rel["services"]) > 1 else ()):
-            self._row(g, f"Via {svc}", describe_stats(s), "system-run-symbolic")
-        if rel["who"] and (len(rel["who"]) > 1 or "" not in rel["who"]):
-            for who, n in rel["who"].items():
-                self._row(g, f"Unlocked as {who or rep['user']}", f"{n} accepts", "avatar-default-symbolic")
-        if rel["reasons"]:
-            g = self._group(p, "Why attempts failed")
-            from . import reasons as _reasons               # shared with `ward log --summary` (no drift)
-            for r, n in rel["reasons"].items():
-                self._row(g, f"{n} × {_reasons.label(r)}", _reasons.tip(r), "dialog-error-symbolic")
-        g = self._group(p, "What to do")
-        for text_, argv in rel["advice"]:
-            self._row(g, text_, "", "dialog-information-symbolic", "Do it" if argv else None,
-                      (lambda a=argv: self.run_cmd(a, people=a[0] == "enroll")) if argv else None, style="suggested-action")
-        self._row(g, "Test unlock now", "runs one attempt exactly like sudo would and shows every distance and vote", "camera-web-symbolic",
-                  "Test", self.test_unlock, style="suggested-action")
-        g = self._group(p, "Recent attempts")
-        for r in reversed(rows[-25:]):
-            what = "unlocked" + (f" as {r['who']}" if r.get("who") else "") if r["accepted"] else r.get("result", "?")
-            extra = " · ".join(x for x in ("dark (IR only)" if r.get("dark") else "", f"{r['ms']} ms" if r["ms"] else "", r["service"]) if x)
-            detail = " · ".join(x for x in (f"ir {r['ir']:.2f}" if r.get("ir") is not None else "",
-                                             f"rgb {r['rgb']:.2f}" if r.get("rgb") is not None else "", " ".join(r["votes"])) if x)
-            row = self._row(g, f"{r['time'].replace('T', ' ')}  {what}", extra, "emblem-ok-symbolic" if r["accepted"] else "dialog-error-symbolic")
-            if detail:
-                row.set_tooltip_text(detail)
+        now = datetime.now()
+        mine = history.of_user(rep["rows"], rep["user"])
+        rows = history.tried(mine)[-history.WINDOW:]
+        g = self._group(p, "")
+        if history.log_problem(cfgmod.LOG_PATH):
+            self._log_row(g)
+        else:
+            g.add(self._reliability_card(rows, now))
+        if rows:
+            self._reliability_causes(p, rows, rep["cfg"], now)
+            g = self._group(p, "Where it works", "Attempts that unlocked, by light and by place.")
+            for x in history.rates(rows, rep["cfg"]):
+                r = self._row(g, x.title, x.note, x.icon)
+                bar = Gtk.ProgressBar(fraction=x.fraction, valign=Gtk.Align.CENTER); bar.add_css_class("fu-rate"); bar.set_size_request(120, -1)
+                bar.update_property([Gtk.AccessibleProperty.LABEL], [f"{x.title}: {x.text} attempts unlocked"])
+                r.add_suffix(bar); r.add_suffix(self._count(x.text))
+            found = history.notes(rows, rep["cfg"])
+            g = self._group(p, "Also worth knowing") if found else None
+            for title, detail, fix in found:
+                self._row(g, title, detail, "dialog-information-symbolic", fix.button if fix else None,
+                          (lambda f=fix: self._help_fix(f.argv)) if fix else None)
+        if mine:
+            g = self._group(p, "")
+            self._row(g, "All attempts", "Every attempt with its time and place.", "document-open-recent-symbolic", "Show", self._show_attempts)
+        if getattr(self, "attempts_page", None) is not None:
+            self._attempts(rep)
+
+    def _reliability_card(self, rows, now):
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        for c in ("card", "fu-panel"):
+            card.add_css_class(c)
+        title, text = history.headline(rows)
+        words = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, hexpand=True)
+        words.append(self._text(title, "title-2"))
+        if text:
+            words.append(self._text(text))
+        head = Gtk.Box(spacing=12); head.append(words); head.append(self._button("Test unlock", self.test_unlock, style="")); card.append(head)
         if not rows:
-            self._row(g, "Nothing logged yet", "")
+            return card
+        few = len(rows) < 20                             # full-width bars would be huge blocks
+        strip = self._strip(rows, 36, grow=not few)
+        if few:
+            strip.set_halign(Gtk.Align.START)
+        card.append(strip)
+        key = Gtk.Box(spacing=18)
+        for word, h in (("Unlocked", 12), ("Failed", 18)):
+            k = Gtk.Box(spacing=6); t = Gtk.Box(valign=Gtk.Align.CENTER); t.add_css_class("fu-tick"); t.set_size_request(6, h)
+            if h > 12:
+                t.add_css_class("failed")
+            k.append(t); k.append(self._text(word, "caption", "dim-label", wrap=False)); key.append(k)
+        if few:
+            card.append(key); return card
+        foot = Gtk.CenterBox()
+        foot.set_start_widget(self._text(history.cap(history.day(rows[0], now)), "caption", "dim-label", wrap=False))
+        foot.set_center_widget(key)
+        foot.set_end_widget(self._text(history.cap(history.day(rows[-1], now)), "caption", "dim-label", wrap=False))
+        card.append(foot)
+        return card
+
+    def _reliability_causes(self, p, rows, cfg, now):
+        found = history.causes(rows, cfg, now)
+        g = self._group(p, "Why it failed", "Most common first." if len(found) > 1 else "")
+        if not found:
+            self._row(g, "No failures", f"Nothing to fix in your last {history.count_of(len(rows), 'attempt')}.", "emblem-ok-symbolic")
+        for i, c in enumerate(found):
+            ex = Adw.ExpanderRow(title=GLib.markup_escape_text(c.title), subtitle=GLib.markup_escape_text(c.subtitle))
+            ex.add_prefix(Gtk.Image.new_from_icon_name("dialog-error-symbolic"))
+
+            def line(title, subtitle, icon, fix=None, style="flat", ex=ex):
+                r = Adw.ActionRow(title=GLib.markup_escape_text(title), subtitle=GLib.markup_escape_text(subtitle))
+                r.add_prefix(Gtk.Image.new_from_icon_name(icon))
+                if fix:
+                    b = self._button(fix.button, lambda: self._help_fix(fix.argv), style, about=title); r.add_suffix(b); r.set_activatable_widget(b)
+                ex.add_row(r)
+            if c.advice:
+                line("Why your face cannot work there" if c.hopeless else "What helps right away", c.advice, "dialog-information-symbolic")
+            for n, f in enumerate(c.fixes):
+                line(f.title, f.detail, "emblem-system-symbolic", f, "flat" if i or n else "suggested-action")
+            line("When it happened", history.happened(c.rows, now), "x-office-calendar-symbolic")
+            ex.set_expanded(i == 0)
+            g.add(ex)
+
+    def _show_attempts(self):
+        if getattr(self, "attempts_page", None) is None:
+            self.attempts_page = Adw.PreferencesPage(); self.attempts_page.set_margin_top(6)
+            self.stack.add_named(self.attempts_page, "attempts"); self._titles["attempts"] = "All attempts"
+        self._attempts_shown = 100
+        self._attempts(self.report)
+        self.stack.set_visible_child_name("attempts")
+        self._attempts_back.grab_focus()
+
+    def _attempts(self, rep):
+        """Every attempt in the part of the log that was read, newest first, grouped by day."""
+        p = self.attempts_page; self._clear(p)
+        now = datetime.now()
+        rows = history.of_user(rep["rows"], rep["user"])
+        g = self._group(p, "")
+        back = self._attempts_back = self._button("Back to Reliability", lambda: self.stack.set_visible_child_name("reliability"), style="flat")
+        back.set_child(Adw.ButtonContent(icon_name="go-previous-symbolic", label="Back to Reliability"))
+        back.set_halign(Gtk.Align.START); g.add(back)
+        if not rows:
+            self._row(g, "No attempts yet", "")
+        for title, mine in history.by_day(rows[-self._attempts_shown:], now):
+            g = self._group(p, title)
+            for r in mine:
+                icon = "emblem-ok-symbolic" if r["accepted"] else "dialog-information-symbolic" if r["reason"] in history.reasons.NOT_TRIED else "dialog-error-symbolic"
+                row = self._row(g, *history.attempt_text(r), icon)
+                detail = history.readings(r)
+                if detail:
+                    row.set_tooltip_text(detail)
+
+        def more():
+            self._attempts_shown += 100; self._attempts(self.report)
+        g = self._group(p, "")
+        if len(rows) > self._attempts_shown:
+            self._row(g, "Older attempts", f"{len(rows) - self._attempts_shown} more.", "document-open-recent-symbolic", "Show more", more)
+        elif len(rep["rows"]) >= 500:                    # refresh() reads that many
+            self._row(g, "That is all this window shows", "For older attempts, run “ward log” in a terminal.", "utilities-terminal-symbolic")
 
     def test_unlock(self):
         self.run_cmd(["auth", "-v"])
