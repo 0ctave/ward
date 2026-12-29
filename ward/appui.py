@@ -1239,7 +1239,7 @@ class CalibrateWindow(_Shell):
                 "upleft": "Up and left", "upright": "Up and right",
                 "downleft": "Down and left", "downright": "Down and right"}
     WIDE, EARNED_S = 600, 1.4
-    TRAVEL, SMOOTH = 1.0, 0.46          # the sweep's shield follows loosely: the ring lab's "smoothing 78"
+    TRAVEL, SMOOTH = 1.22, 0.46         # the user's pick in the ring lab: "travel 122%, smoothing 78"
 
     def __init__(self, title: str = "ward", width: int = 640, height: int = 360, sgn: float = 1.0):
         super().__init__(title, "Face registration", 760, 780)
@@ -1617,10 +1617,10 @@ class CalibrateWindow(_Shell):
         if not (self.coach.reduce_motion and state == "searching"):      # reduced motion: no drift back to the centre
             nose = s.get("nose") or {}
             if nose.get("angle") is not None:
-                r = min(1.35, nose["reach"])
+                r = min(1.35, self.TRAVEL * nose["reach"])
                 self._nose = (math.cos(nose["angle"]) * r, -math.sin(nose["angle"]) * r)
             else:                                 # about level: too little to name a direction, enough to tilt by
-                self._nose = tuple(max(-0.15, min(0.15, v)) for v in sweepmod.place(s.get("shown") or (0.0, 0.0)))
+                self._nose = tuple(self.TRAVEL * max(-0.15, min(0.15, v)) for v in sweepmod.place(s.get("shown") or (0.0, 0.0)))
         if cue not in ("closer", "away"):
             self._lean = None
         elif s.get("lean") is not None:
