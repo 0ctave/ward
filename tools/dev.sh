@@ -11,6 +11,7 @@
 #   sudo tools/dev.sh app             # the manager window
 #   tools/dev.sh ring-lab             # try the enrolment ring with your own head (no root; enrols nothing)
 #   tools/dev.sh ring-lab --demo      # the same without a camera
+#   tools/dev.sh pose-record          # save how your landmarks move (positions, no pictures) to fix head-pose reading
 #
 #   sudo tools/dev.sh daemon          # ★ serve REAL unlocks (sudo / polkit / lock screen) from this
 #                                     #   working tree: stops the installed ward.service, runs this
@@ -86,8 +87,10 @@ case "$cmd" in
     exit 0 ;;
   ring-lab)
     exec "$py" "$repo/tools/ring_lab.py" "$@" ;;
+  pose-record)
+    exec "$py" "$repo/tools/pose_record.py" "$@" ;;
   "" | -h | --help)
-    echo "usage: tools/dev.sh {test [module] | daemon | ring-lab [--demo] | <ward subcommand> [args]}"
+    echo "usage: tools/dev.sh {test [module] | daemon | ring-lab [--demo] | pose-record | <ward subcommand> [args]}"
     echo "  tools/dev.sh test            # run the suite from this working tree"
     echo "  sudo tools/dev.sh lab --text # run the working-tree lab (cameras → root)"
     echo "  sudo tools/dev.sh daemon     # serve REAL unlocks from this working tree"
