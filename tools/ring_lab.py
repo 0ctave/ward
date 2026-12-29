@@ -19,17 +19,62 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from ward import guide as guidemod  # noqa: E402
-from ward.engine import calibration as cal  # noqa: E402
+from ward.engine import calibration as cal, sweep as sweepmod  # noqa: E402
 
 POSES = [p for p in cal.RING_POSES if p[1] in cal.DIRECTIONAL_CUES]
 SEGS = [list(p[3]) for p in POSES if p[1] != "centre"]
 HOLD_S = 1.0                # accepted time that completes a pose here (enrolment counts samples instead)
 SWEEP_TEXT = "Turn your head slowly in a circle"
+JOB_S = 0.35                # what one frame costs the enrolment's face processing; imitated here, nothing is embedded
 
 
 # ------------------------------------------------------------------ session ----
+class Follow:
+    """How far the camera can follow this head: the furthest reading in each direction since the last
+    reset. For "up" also what the camera read when the head was tipped back the most, judged by the
+    height of the face (pose.face_span) instead of the pitch itself. A lower reading there means the
+    pitch folded over while the head was still up, so a larger up target could not be measured."""
+    FOLDED_DEG = 4.0
+
+    def __init__(self):
+        self.rest_ratio = None              # resting nose ratio; under cal.UP_SATURATION_RATIO up is left out
+        self.reset()
+
+    def reset(self) -> None:
+        self.far = {"up": 0.0, "down": 0.0, "left": 0.0, "right": 0.0}
+        self.tipped = None                  # (face height against rest, pitch reading there)
+        self._up = False
+
+    def feed(self, pose, span=None) -> None:
+        if pose is None:
+            self._up = False
+            return
+        yaw, pitch = pose
+        for name, v in (("right", yaw), ("left", -yaw), ("up", pitch), ("down", -pitch)):
+            self.far[name] = max(self.far[name], v)
+        if pitch >= sweepmod.MIN_REACH * sweepmod.UP_DEG:
+            self._up = True
+        elif span is None or span > sweepmod.SPAN_SHRUNK or pitch < sweepmod.UP_INVERTED_MIN:
+            self._up = False                # level again, or looking down
+        if self._up and span is not None and (self.tipped is None or span < self.tipped[0]):
+            self.tipped = (span, pitch)
+
+    @property
+    def folded(self) -> bool:
+        return self.tipped is not None and self.tipped[1] < self.far["up"] - self.FOLDED_DEG
+
+    def line(self) -> str:
+        up = f"up {self.far['up']:.0f}°"
+        if self.tipped is not None:
+            up += (f" (fell back to {self.tipped[1]:.0f}° while your head was still up" if self.folded else
+                   f" (did not fall back") + f", face height {100 * self.tipped[0]:.0f}%)"
+        rest = "" if self.rest_ratio is None else f" · resting nose ratio {self.rest_ratio:.2f}"
+        return "Furthest reading: " + " · ".join([up] + [f"{k} {self.far[k]:.0f}°" for k in ("down", "left", "right")]) + rest
+
+
 class Session:
-    """Walks the ring poses and speaks guided_setup's snapshot dialect. `free` = no target (Sweep)."""
+    """Walks the ring poses and speaks guided_setup's snapshot dialect. `free` = the real sweep
+    (engine/sweep.py), one lap, with the face processing imitated."""
 
     def __init__(self):
         self.free = False
@@ -38,6 +83,8 @@ class Session:
 
     def restart(self) -> None:
         self.i, self.held, self.t, self.since = 0, 0.0, None, None
+        self.sweep = sweepmod.Sweep(cal.RING_POSES, laps=1, coarse=self.tol is not None, span0=1.0)
+        self.job = None
 
     def skip(self) -> None:
         self.i, self.held, self.since = min(self.i + 1, len(POSES)), 0.0, self.t
@@ -46,20 +93,23 @@ class Session:
     def finished(self) -> bool:
         return not self.free and self.i >= len(POSES)
 
-    def step(self, now: float, pose) -> dict:
+    def step(self, now: float, pose, span=None, slipped: bool = False) -> dict:
         dt = 0.0 if self.t is None else min(0.25, now - self.t)
         self.t = now
         self.since = now if self.since is None else self.since
         if self.free:
-            from ward import coach
-            target = (0.0, 0.0)
-            if pose is not None and math.hypot(*pose) > 1:
-                k = coach._target_radius(coach._seg_angle(pose), SEGS) / math.hypot(*pose)
-                target = (pose[0] * k, pose[1] * k)
-            far = cal.reach(pose, target, self.tol) == "far"
-            return {"cue": "centre", "text": SWEEP_TEXT, "pose": pose, "target": target, "index": -1,
-                    "reach": None if pose is None else "far" if far else "short", "progress": 0.0,
-                    "ring": {"segs": SEGS, "done": [], "active": None}}
+            sw = self.sweep
+            sw.sample_dt = JOB_S
+            reach = sw.feed(now, pose, span, slipped=slipped)
+            if self.job and now - self.job[0] >= JOB_S:
+                sw.embedded(self.job[1], ["lab"], {"lab"}); self.job = None
+            cue = sw.wants(now, 0) if self.job is None else None
+            if cue:
+                self.job = (now, sw.submitted(cue, now))
+            sw.tick(0.0, False)                 # no time limits here
+            return {"cue": "centre", "text": SWEEP_TEXT, "pose": pose, "target": sw.rim(), "index": -1,
+                    "reach": reach, "progress": 0.0, "complete": not sw.missing,
+                    "ring": {"segs": SEGS, "done": [], "active": None, "ticks": sw.ticks, "nose": sw.nose["angle"]}}
         i = min(self.i, len(POSES) - 1)
         _label, cue, text, target = POSES[i]
         reach = cal.reach(pose, target, self.tol)
@@ -88,6 +138,7 @@ class Demo:
 
     def __init__(self, session: Session, speed: float = 1.0):
         self.s, self.speed = session, speed
+        self.follow = Follow()
         self.t0 = time.monotonic()
         self._done_t = None
 
@@ -159,6 +210,7 @@ class Camera:
         rec = cfg["recognition"]
         self.models = Models("yunet", rec["max_height"], recogniser=rec.get("recogniser", "dlib"))
         session.tol = None if self.models.has_dlib else cal.POSE_TOLERANCE_COARSE_DEG
+        session.restart()                   # the sweep takes the coarser threshold from it
         self.em = None
         if role == "ir":
             try:
@@ -173,10 +225,12 @@ class Camera:
         self.models.preload_pose()
         self.lm, self.pf = posemod.LandmarkFilter(), posemod.PoseFilter()
         self.box, self.seen_t, self.emit_t = None, None, 0.0
+        self.follow = Follow()
         self.recentre()
 
     def recentre(self) -> None:
         self.neutral, self.rest = None, []
+        self.follow.reset()
 
     def step(self):
         import numpy as np
@@ -206,19 +260,28 @@ class Camera:
         if self.seen_t is not None and now - self.seen_t > FILTER_GAP_S:
             self.lm.reset(); self.pf.reset()
         self.seen_t = now
-        lm = self.lm(self.models.landmarks68(gray, self.lm.smooth_box(box, now)), now)
-        raw = self.posemod.estimate(lm, w, h)
+        seen68 = self.models.landmarks68(gray, box)
+        raw = self.posemod.from_detector(box)
+        points = raw is not None            # then up cannot fold: no face height or nose ratio to report
+        out["slipped"] = points and self.models.recogniser_kind == "dlib" and not self.posemod.points_agree(seen68, box)
+        lm = self.lm(seen68 if points else self.models.landmarks68(gray, self.lm.smooth_box(box, now)), now)
+        raw = raw or self.posemod.estimate(lm, w, h)
         if raw is None:
             return out
         p = self.pf(raw, now)
         if self.neutral is None:
-            self.rest.append((now, p.yaw, p.pitch))
+            self.rest.append((now, p.yaw, p.pitch, *((None, None) if points else (self.posemod.ratios(lm, raw.roll).get("pitch"), self.posemod.face_span(lm)))))
             out["settling"] = True
             if now - self.rest[0][0] >= self.NEUTRAL_S:
                 self.neutral = tuple(float(np.median([r[k] for r in self.rest])) for k in (1, 2))
+                ratio, span = ([r[k] for r in self.rest if r[k] is not None] for k in (3, 4))
+                self.follow.rest_ratio = float(np.median(ratio)) if ratio else None
+                self.span0 = float(np.median(span)) if span else None
             return out
         d = to_display(self.posemod.Pose(p.yaw - self.neutral[0], p.pitch - self.neutral[1], p.roll), -1.0)
         out["pose"] = (d.yaw, d.pitch)
+        span = None if points else self.posemod.face_span(lm, d.yaw)
+        out["span"] = span / self.span0 if span and self.span0 else None
         return out
 
     def close(self) -> None:
@@ -263,7 +326,7 @@ def make_view(width: int, height: int):
             magnet, sweep = self.mem[3], self.mem[2]
             cv.magnet_step(magnet, look, dt, (W, H))             # keeps moving while hidden, so a switch never jumps
             if self.variant == 2 and dt:
-                sweep["complete"] = cv.sweep_mark(sweep, look, dt) >= 1.0
+                cv.sweep_mark(sweep, look, dt)
             cv.VARIANTS[self.variant][1](cr, W, H, look, self.mem[self.variant])
 
     return LabView()
@@ -273,6 +336,9 @@ def make_window(session: Session, source, variant: int = 0, travel: float = 100.
     from tools import coach_variants as cv
     from ward import appui                       # first: it pins the GTK/Adw versions
     from gi.repository import Adw, Gdk, Gtk
+
+    follow = getattr(source, "follow", None)
+    follow = follow if isinstance(follow, Follow) else Follow()
 
     class RingLab(appui._Shell):
         def __init__(self):
@@ -310,6 +376,9 @@ def make_window(session: Session, source, variant: int = 0, travel: float = 100.
             for label, fn in (("Skip pose", self.skip), ("Start over", self.restart), ("Copy settings", self.copy)):
                 b = Gtk.Button(label=label); b.connect("clicked", lambda _b, fn=fn: fn()); foot.append(b)
             box.append(foot)
+            self.follow = Gtk.Label(xalign=0, wrap=True, selectable=True, can_focus=False); self.follow.add_css_class("numeric")
+            self.follow.set_tooltip_text("How far the camera can follow your head. Turn as far as you can each way; Start over clears it.")
+            box.append(self.follow)
             self.live = Gtk.Label(xalign=0); self.live.add_css_class("dim-label"); self.live.add_css_class("numeric")
             box.append(self.live)
             self.guide = guidemod.PoseGuide(still=self.coach.reduce_motion)
@@ -347,10 +416,13 @@ def make_window(session: Session, source, variant: int = 0, travel: float = 100.
             session.skip()
 
         def restart(self):
-            session.restart(); self.coach.forget()
+            session.restart(); self.coach.forget(); follow.reset()
 
         def copy(self):
-            self.win.get_clipboard().set(self.line.get_label())
+            self.win.get_clipboard().set(self.report())
+
+        def report(self):
+            return f"{self.line.get_label()}\n{follow.line()}"
 
         def _on_key(self, c, keyval, code, state):
             ch = chr(Gdk.keyval_to_unicode(keyval) or 0).lower()
@@ -375,12 +447,14 @@ def make_window(session: Session, source, variant: int = 0, travel: float = 100.
             if s.get("settling"):
                 self.word.set_label("Look at the screen for a moment"); return False
             now = time.monotonic()
-            snap = session.step(now, s.get("pose"))
+            snap = session.step(now, s.get("pose"), s.get("span"), bool(s.get("slipped")))
+            follow.feed(s.get("pose"), s.get("span"))
+            self.follow.set_label(follow.line())
             blocked = bool(s.get("seen")) and s.get("pose") is None
             state = self.guide.update(now, snap["index"], snap["pose"], snap["target"], reach=snap["reach"], blocked=blocked)
             y, p = self.guide.pose
             self.coach.set_pose(y, p, snap["cue"], snap["progress"], state == "arrived", ring=snap["ring"], state=state)
-            finished = session.finished or (session.free and self.coach.mem[2].get("complete"))
+            finished = session.finished or (session.free and snap["complete"])
             self.word.set_label("All the way round" if finished else "Too dark" if s.get("dark") else
                                 "Come a little closer" if s.get("small") and state == "short" else guidemod.word(state, snap["text"]))
             if s.get("pose") is None:
@@ -458,14 +532,18 @@ def sheet_4():
     return _sheet(3)
 
 
-def window_demo():
+def window_demo(variant: int = 0):
     """The lab window itself, mid-demo."""
     from gi.repository import GLib
     session = Session()
     source = Demo(session)
-    lab = make_window(session, source)
+    lab = make_window(session, source, variant)
     GLib.timeout_add(33, lambda: (lab._apply(source.read(time.monotonic())), True)[1])
     return lab.win
+
+
+def window_demo_sweep():
+    return window_demo(2)
 
 
 def main(argv=None) -> int:
@@ -485,7 +563,7 @@ def main(argv=None) -> int:
     try:
         lab = make_window(session, source, args.variant - 1, args.travel, args.smoothing)
         lab.run(lab.step)
-        print("settings:", lab.line.get_label())
+        print("settings:", lab.report())
     finally:
         source.close()
     return 0

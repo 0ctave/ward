@@ -208,6 +208,21 @@ def ratios(landmarks68: np.ndarray, roll_deg: float) -> dict[str, float]:
     return out
 
 
+def face_span(landmarks68: np.ndarray, yaw_deg: float = 0.0) -> float | None:
+    """Eye-line to mouth-line distance over the distance between the eyes, corrected for yaw. It
+    shrinks as the head tips back from a level or already raised pose, so it can confirm an "up" the
+    pitch lost. For poses from `estimate` only, whose yaw is overstated about 1.5 times: correcting by
+    all of it would make a level head turned to the side look tipped back."""
+    lm = landmarks68
+    le, re = lm[36:42].mean(axis=0), lm[42:48].mean(axis=0)
+    d = re - le
+    eyes = float(np.hypot(*d))
+    if eyes < 1e-3:
+        return None
+    m = (lm[48] + lm[54] + lm[51] + lm[57]) / 4 - (le + re) / 2
+    return float(abs(d[0] * m[1] - d[1] * m[0]) / eyes ** 2 * np.cos(np.radians(0.6 * yaw_deg)))
+
+
 @dataclass
 class Neutral:
     """The user's own ratios at their neutral pose (median over the calibration frames)."""
@@ -271,6 +286,57 @@ def stub68_from5(lm5: np.ndarray) -> np.ndarray:
     out[48], out[54] = m_l, m_r
     out[51] = out[57] = (m_l + m_r) / 2.0              # lip centre ≈ mouth-corner midpoint
     return out
+
+
+# Head pose from the detector's own five points. Measured on a recorded head (2026-12-29, both cameras of
+# the reference module) against dlib's 68: looking up read -3/-13 deg with dlib's points and +12/+9 with
+# these, and a wide turn read ~0-10 deg with dlib's, whose predictor falls back to a frontal face.
+_NOSE_DEPTH = 0.47          # nose-tip depth / distance between the eyes: makes atan() agree with the angle
+                            # that the narrowing of the eyes gives, on both sides, to about 5 deg
+_NOSE_IN_BOX = (0.49, 0.007)    # nose height within the face box: level, and per degree of pitch
+
+
+def from_detector(box) -> Pose | None:
+    """Head pose (camera convention, like `estimate`) from the YuNet landmarks a Box carries; None
+    without them. Pitch is the mean of two cues that fail differently: the nose between the eye and
+    mouth lines reads a turn to one side as ~10 deg of up, its height in the face box does not."""
+    lm5 = getattr(box, "lm5", None)
+    if lm5 is None:
+        return None
+    p = np.asarray(lm5, dtype=np.float64).reshape(5, 2)
+    a, b = p[:2][np.argsort(p[:2, 0])]
+    d = b - a
+    eyes = float(np.hypot(*d))
+    if eyes < 1e-3 or box.h <= 0:
+        return None
+    ux = d / eyes; uy = np.array([-ux[1], ux[0]])            # along and across the eye line: roll drops out
+    mid = (a + b) / 2
+    nose, mouth = p[2] - mid, p[3:].mean(axis=0) - mid
+    drop = float(mouth @ uy)
+    if drop < 1e-3:
+        return None
+    yaw = float(np.degrees(np.arctan(float(nose @ ux) / eyes / _NOSE_DEPTH)))
+    level, per_deg = _NOSE_IN_BOX
+    in_box = (level - (p[2, 1] - box.y) / box.h) / per_deg
+    return Pose(yaw, (_pitch_from_r(float(nose @ uy) / drop) - _pitch_from_r(0.5) + in_box) / 2,
+                float(np.degrees(np.arctan2(d[1], d[0]))))
+
+
+POINTS_APART = 0.17         # share of the face width
+
+
+def points_agree(landmarks68: np.ndarray, box) -> bool:
+    """Do dlib's landmarks sit on the face the detector sees? Past a real turn of ~35-40 deg they slide
+    back to a frontal layout (gap 0.05-0.12 of the face width when right, 0.2-0.35 when lost), and the
+    dlib recogniser aligns the face by such points: a frame like that must not become a model."""
+    lm5 = getattr(box, "lm5", None)
+    if lm5 is None or box.w <= 0:
+        return True
+    p = np.asarray(lm5, dtype=np.float64).reshape(5, 2)
+    a, b = p[:2][np.argsort(p[:2, 0])]
+    gap = max(np.hypot(*(landmarks68[36:42].mean(axis=0) - a)), np.hypot(*(landmarks68[42:48].mean(axis=0) - b)),
+              np.hypot(*(landmarks68[30] - p[2])))
+    return bool(gap / box.w <= POINTS_APART)
 
 
 def estimate(landmarks68: np.ndarray, frame_w: int, frame_h: int, shape3d: np.ndarray | None = None,

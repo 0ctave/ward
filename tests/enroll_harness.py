@@ -56,13 +56,35 @@ class World:
         self.keys_after_done: dict[float, list[str]] = {}   # seconds after the FIRST done card → keys
         self.t_done = None
         self.no_frame: tuple[float, float] | None = None
+        self.points = False                             # True: boxes carry detector points, and those give the pose
         self.t0 = None
+        self.snap: dict = {}                            # the newest snapshot, for a user who follows the window
+
+    def saw(self, snap: dict, t: float) -> None:
+        self.snap = snap
+
+    def ratio(self, t: float) -> float:
+        return self.pitch_ratio
+
+    def span(self, t: float):
+        """pose.face_span of the frame (None = not measured)."""
+        return None
+
+    def width(self, t: float) -> int:
+        return self.face_w
+
+    def blurred(self, t: float) -> bool:
+        return False
 
     def face(self, t: float) -> bool:
         return True
 
     def light_at(self, t: float) -> str:
         return self.light
+
+    def slipped(self, pose) -> bool:
+        """With `points`: have dlib's landmarks left the face at this pose?"""
+        return False
 
     def frame_ok(self, t: float) -> bool:
         return not (self.no_frame and self.no_frame[0] <= t < self.no_frame[1])
@@ -121,6 +143,8 @@ class FakeCap:
         g = np.full((180, 320), 90, np.uint8)
         g[50:150, 110:210] = 140                       # something with texture for measure()
         g[::7, :] = 60
+        if self.world.blurred(t):
+            g = np.full_like(g, 90)
         return Frame(spectrum, self.clock(), g, np.dstack([g, g, g]))
 
     def meter(self, spectrum, gray, box):
@@ -132,11 +156,11 @@ class FakeModels:
     max_height = 320
     sp68 = None
     has_dlib = True                 # the harness feeds synthetic 68-point landmarks → default arrival band
-    detector_kind = "yunet"
     recogniser_kind = "dlib"
 
     def __init__(self, world: World, clock: Clock):
         self.world, self.clock = world, clock
+        self.detector_kind = "yunet" if world.points else "hog"
 
     def preload_pose(self):
         pass
@@ -145,10 +169,19 @@ class FakeModels:
         t = self.clock() - self.world.t0
         if not self.world.face(t):
             return None
-        w = self.world.face_w
-        return Box(160 - w // 2, 90 - w // 2, w, w)
+        w = self.world.width(t)
+        if not self.world.points:
+            return Box(160 - w // 2, 90 - w // 2, w, w)
+        # the five points of a head at this display pose (camera yaw = -display yaw), undoing pose.from_detector
+        yaw, pitch = self.world.pose(t)
+        eyes, drop = 0.4 * w, 0.44 * w
+        nose = np.array([0.47 * eyes * np.tan(np.radians(-yaw)), (0.51 - 0.0072 * pitch) * drop])
+        pts = np.array([[-eyes / 2, 0], [eyes / 2, 0], nose, [-eyes / 3, drop], [eyes / 3, drop]]) + [160, 80]
+        return Box(160 - w // 2, int(round(pts[2, 1] - (0.49 - 0.007 * pitch) * w)), w, w, pts)
 
     def landmarks68(self, gray, box):
+        if self.world.points and not self.world.slipped(self.world.pose(self.clock() - self.world.t0)):
+            return posemod.stub68_from5(box.lm5)
         return np.zeros((68, 2), np.float32)
 
 
@@ -183,8 +216,33 @@ class FakeSampler:
         return self.drain()
 
 
+class SlowSampler(FakeSampler):
+    """A worker that takes `world.job_s` per job, two in the queue: what limits a continuous sweep."""
+
+    def __init__(self, world: World, clock: Clock):
+        super().__init__(world)
+        self.clock, self.free_at = clock, 0.0
+
+    def submit(self, cell, tag, items) -> bool:
+        if len(self._out) >= 2 or not self.alive:
+            return False
+        self.free_at = max(self.free_at, self.clock()) + getattr(self.world, "job_s", 0.35)
+        ok = super().submit(cell, tag, items)
+        self._out[-1] = (self.free_at, self._out[-1])
+        return ok
+
+    def drain(self) -> list:
+        ready = [j for t, j in self._out if t <= self.clock()]
+        self._out = [(t, j) for t, j in self._out if t > self.clock()]
+        return ready
+
+    def close(self, timeout: float = 3.0) -> list:
+        out, self._out = [j for _t, j in self._out], []
+        return out
+
+
 def run_setup(world: World, max_s: float = 240.0, condition: str = "", poses=None, st=None,
-              sampler_cls=None, cap_spectra=("ir",), need=None, timeout=None, style="guided"):
+              sampler_cls=None, cap_spectra=("ir",), need=None, timeout=None, style="guided", commit=None):
     """Run guided_setup against `world`. Returns (result, snapshots, store)."""
     clock = Clock()
     world.t0 = clock()
@@ -206,6 +264,7 @@ def run_setup(world: World, max_s: float = 240.0, condition: str = "", poses=Non
     class Track(list):
         def append(self, s):
             super().append(s)
+            world.saw(s, clock() - world.t0)
             if s.get("phase") == "run" and s.get("target") is not None and tuple(s["target"]) != world.target:
                 world.target = tuple(s["target"]); world.target_since = clock() - world.t0
             if s.get("phase") == "intro":
@@ -218,11 +277,12 @@ def run_setup(world: World, max_s: float = 240.0, condition: str = "", poses=Non
     with ExitStack() as es:
         es.enter_context(mock.patch.object(gui.time, "monotonic", clock))
         es.enter_context(mock.patch.object(disp, "open_display", lambda *a, **k: screen))
-        es.enter_context(mock.patch.object(gui, "_Sampler", sampler_cls or (lambda models: FakeSampler(world))))
+        es.enter_context(mock.patch.object(gui, "_Sampler", sampler_cls or (lambda models: FakeSampler(world) if style != "sweep" else SlowSampler(world, clock))))
         es.enter_context(mock.patch.object(posemod, "estimate", estimate))
-        es.enter_context(mock.patch.object(posemod, "ratios", lambda lm, roll: {"pitch": world.pitch_ratio}))
+        es.enter_context(mock.patch.object(posemod, "ratios", lambda lm, roll: {"pitch": world.ratio(clock() - world.t0)}))
+        es.enter_context(mock.patch.object(posemod, "face_span", lambda lm, yaw=0.0: world.span(clock() - world.t0)))
         es.enter_context(mock.patch("ward.engine.emitter.instructions_for", lambda *a, **k: []))
         es.enter_context(mock.patch.object(gui, "_ir_device", lambda cap: ""))
         res = gui.guided_setup(st, cap, models, cams, {"fusion_frames": 4}, condition=condition,
-                               poses=poses, need=need, timeout=timeout, style=style)
+                               poses=poses, need=need, timeout=timeout, style=style, commit=commit)
     return res, list(screen.snaps), st

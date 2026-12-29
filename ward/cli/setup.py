@@ -113,7 +113,7 @@ def cmd_setup(args) -> int:
 
     ui.section(f"4/{steps} Register")
     if ui.confirm("Register your face now? (one guided window: it registers and tunes the gate in a single sweep)", default=True):
-        for k, v in (("fresh", False), ("all", False), ("selfcheck", True), ("guided", False), ("profile", False), ("classic", False), ("identity", ""), ("add", ""), ("style", "ring")):
+        for k, v in (("fresh", False), ("all", False), ("selfcheck", True), ("guided", False), ("profile", False), ("classic", False), ("identity", ""), ("add", ""), ("style", "sweep")):
             setattr(args, k, getattr(args, k, v))
         cmd_enroll(args)
         ui.tip("later: `sudo ward enroll --add glasses` (a short sweep) · another person: `sudo ward enroll --identity NAME`")

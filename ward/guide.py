@@ -13,6 +13,7 @@ import math
 from .engine import calibration as cal
 
 HOLD, TOO_FAR = "Good — hold…", "Too far — come back"
+FAST = "A little slower"
 LOST, SEARCHING = "Can’t see your face", "Looking for you"
 FAR_STATES = ("far", "lost_far")
 LOST_STATES = ("lost_far", "lost", "searching")
@@ -20,7 +21,7 @@ LOST_STATES = ("lost_far", "lost", "searching")
 
 def word(state: str, instruction: str) -> str:
     """The one line of guidance for a state; `instruction` is the pose's own text ("Turn left")."""
-    return {"arrived": HOLD, "far": TOO_FAR, "lost_far": TOO_FAR, "lost": LOST,
+    return {"arrived": HOLD, "far": TOO_FAR, "lost_far": TOO_FAR, "fast": FAST, "lost": LOST,
             "searching": SEARCHING}.get(state, instruction)
 
 
@@ -35,6 +36,7 @@ class PoseGuide:
     short | arrived | far | aside   the face is seen (calibration.reach)
     lost_far                        lost while turning past the target: come back
     lost                            lost for any other reason
+    fast                            the sweep only (engine/sweep.py, passed in as `reach`): slow down
     searching                       still gone after GIVE_UP_S: neutral, the shield eases home"""
 
     GRACE_S = 0.25          # a detector blink shorter than this changes nothing on screen

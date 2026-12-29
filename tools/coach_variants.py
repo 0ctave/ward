@@ -107,6 +107,12 @@ def sweep_mark(mem, look, dt: float) -> float:
     """Light the ticks the nose is passing; returns the share of the circle covered. Counts between
     'far enough' and 'too far', like a pose does, but with no stop at any angle."""
     lit = mem.setdefault("lit", [0.0] * TICKS)
+    real = (look.get("ring") or {}).get("ticks")
+    if real:                                # the enrolment's own ticks (engine/sweep.py): only fade towards them
+        for i in range(TICKS):
+            step = dt / 0.18
+            lit[i] += max(-step, min(step, (real[i] >= 1.0) - lit[i]))
+        return sum(1 for v in real if v >= 1.0) / TICKS
     place = _place(look)
     m = math.hypot(*place)
     if m >= 0.6 and look.get("state") not in FAR + LOST:
@@ -125,6 +131,8 @@ def sweep(cr, W, H, look, mem) -> None:
     place = _place(look)
     m = math.hypot(*place)
     nose = math.atan2(-place[1], place[0]) if m > 0.05 else None
+    if (look.get("ring") or {}).get("nose") is not None:
+        nose = look["ring"]["nose"]
     cr.set_line_cap(cairo.LINE_CAP_ROUND)
     for i, v in enumerate(lit):
         ang = 2 * math.pi * i / TICKS

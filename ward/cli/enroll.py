@@ -104,16 +104,43 @@ def cmd_enroll(args) -> int:
         if not args.guided and not getattr(args, "classic", False):
             # ONE window: enroll + calibrate in a single guided sweep (the fused setup)
             from .. import gui
+            style = getattr(args, "style", None) or "sweep"
             if not getattr(args, "stream_ui", False):
-                ui.info("A window opens. A coach demonstrates each pose — copy it; your face registers")
-                ui.info("and the gate is tuned in one pass. Enter skips a pose, Esc cancels.")
+                if style == "sweep":
+                    ui.info("A window opens. Press Start, look at the camera, then turn your head slowly in a circle.")
+                    ui.info("Your face registers and the gate is tuned in one go. Esc cancels.")
+                else:
+                    ui.info("A window opens. A coach demonstrates each pose — copy it; your face registers")
+                    ui.info("and the gate is tuned in one pass. Enter skips a pose, Esc cancels.")
             try:
                 ui_models = models if cfg["recognition"]["detector"] != "cnn" else Models("yunet", 320, recogniser=models.recogniser_kind)
                 from ..engine import calibration as cal
-                ring = (getattr(args, "style", "guided") or "guided") == "ring" and not condition
+                ring = style == "ring" and not condition
+
+                def commit(res) -> None:
+                    """Models, gate and config to disk. The sweep's window calls it before its done card,
+                    which waits for the user; the other styles save after the window closed. All or nothing:
+                    if the limits cannot be written, the face registered before is put back."""
+                    before = st.path.read_bytes() if st.path.exists() else None
+                    try:
+                        st.save()
+                        r = res.get("result")
+                        if r is not None and r.ok() and not condition and not identity:
+                            cal.apply(st, cfg, r, [], save=True)      # gate + config from the owner's held-out distances
+                            cfgmod.save(cfg)
+                    except Exception:
+                        if before is None:
+                            st.path.unlink(missing_ok=True)
+                        else:
+                            back = st.path.with_suffix(".json.tmp")      # as store.save: whole, private, then in place
+                            with open(back, "wb") as f:
+                                os.chmod(back, 0o600); f.write(before)
+                            os.replace(back, st.path)
+                        raise
                 res = gui.guided_setup(st, cap, ui_models, cams, cfg["recognition"], identity=identity, condition=condition,
-                                       poses=(cal.CONDITION_POSES if condition else (cal.RING_POSES if ring else None)),
-                                       style="ring" if ring else "guided")
+                                       poses=(cal.CONDITION_POSES if condition else (cal.RING_POSES if style != "guided" else None)),
+                                       style="sweep" if style == "sweep" else "ring" if ring else "guided",
+                                       commit=commit if style == "sweep" else None)
             except gui.GuiUnavailable as e:
                 if not sys.stdin.isatty():                   # e.g. the app's console: a text flow would answer itself
                     ui.fail(f"no camera window available ({e})"); return 1
@@ -128,17 +155,15 @@ def cmd_enroll(args) -> int:
                 if res is None:
                     ui.warn("cancelled — nothing changed"); return 1
                 if res.get("failed"):
-                    ui.fail(f"{res['failed']} — nothing changed"); return 1
+                    ui.fail(res["failed"] + ("" if res["failed"].startswith("could not save") else " — nothing changed")); return 1
                 if not res.get("added"):
                     # never save a sweep that produced nothing: with --fresh that would erase the old models
                     ui.fail("no pose produced a model (face not found, too dark, or every pass skipped) — nothing changed")
                     return 1
-                st.save()
                 r = res.get("result")
-                if r is not None and r.ok() and not condition and not identity:
-                    cal.apply(st, cfg, r, [], save=True)      # gate + config from the owner's held-out distances
-                    cfgmod.save(cfg)
-                elif r is not None and r.ok():
+                if not res.get("saved"):                      # the sweep saved before its card, and again after the glasses;
+                    commit(res)                               # writing now would undo what an unlock learned since
+                if r is not None and r.ok() and (condition or identity):
                     ui.info("gate unchanged: conditions and extra identities never loosen the owner's calibration")
                 print()
                 st = storemod.load(user, models.recogniser_name, models.distance_scale)
@@ -149,7 +174,8 @@ def cmd_enroll(args) -> int:
                         ui.ok(f"{sp}: gate {r.gate[sp]} (median {r.p50[sp]:.2f}, p95 {r.p95[sp]:.2f})" + (f", whitening {r.w_threshold[sp]}" if sp in r.w_threshold else ""))
                     for wn in r.warnings:
                         ui.warn(wn)
-                selfcheck(user, cfgmod.load(), n=2)
+                if not getattr(args, "stream_ui", False):     # the app offers the test on its finished card instead
+                    selfcheck(user, cfgmod.load(), n=2)
                 return 0
         ui.info("Sit as you normally do. Each pose captures for about a second — hold still until it says done.")
         existing = {m.label for m in st.models}

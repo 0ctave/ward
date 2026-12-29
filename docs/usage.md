@@ -25,17 +25,26 @@ prompt. Five pages:
 - **Settings** — security policy, behaviour, keyring, the fast resident engine.
 - **Advanced** — the setup wizard, the lab, maintenance.
 
-Registering and calibrating happen **inside** the window — the camera view, the target ring and the
-guidance arrow are drawn right there, no separate pop-up.
+Registering and calibrating happen **inside** the window — the camera view and the ring are drawn
+right there, no separate pop-up.
 
 ## Everyday tasks
 
 Each of these is a button in the app *and* a command. The commands:
 
-**Register your face** — one guided sweep that also measures your recognition threshold:
+**Register your face** — about half a minute, and it also measures your recognition threshold. Press
+Start, look at the camera, turn your head slowly in a circle twice (either way round, no stops), then
+lean in and back:
 ```bash
 sudo ward enroll --fresh
+sudo ward enroll --fresh --style ring    # hold each direction instead; --style guided: the older poses
 ```
+A tick on the ring turns green only once a picture from that angle was really used. If one direction
+stays empty, turn there; one you cannot reach is left out after a while and named at the end.
+
+Your face is saved before the finished page appears. From there, **Test unlock** tries it at once and
+says on the same page whether it worked and, if not, what to change (it counts as a real attempt in the
+log). In a terminal the button is *Finish and test*, and the result is printed after the window closes.
 
 **Add another person** to this login (any registered face unlocks; the log records `who=`):
 ```bash
@@ -43,7 +52,7 @@ sudo ward enroll --identity "Alex"
 ```
 
 **Glasses, a headset, the dark** — a short extra sweep that adds the condition without touching the
-rest of your models:
+rest of your models. For glasses, **Add glasses** on the finished page does the same:
 ```bash
 sudo ward enroll --add glasses
 ward models                              # list identities and conditions
@@ -120,7 +129,7 @@ pixel-format handling is the most likely thing to need a per-device tweak.
 | `ward` / `ward app` | no | The manager window (runs as you; changes go through the admin prompt). |
 | `ward doctor` | no | Full health check: cameras, live lighting, emitter, engine, models, resident engine, PAM. Exit 1 if anything needs fixing. |
 | `ward setup` | yes | The guided chain: cameras → emitter → recogniser → register → keyring → PAM. |
-| `ward enroll [--identity N] [--add C]` | yes | One guided sweep that registers AND sets the gate. `--identity` adds a person; `--add glasses` adds a condition; `--guided` text flow; `--classic` old coverage-map. |
+| `ward enroll [--identity N] [--add C]` | yes | One guided sweep that registers AND sets the gate. `--identity` adds a person; `--add glasses` adds a condition; `--style sweep\|ring\|guided` chooses the window (default `sweep`); `--guided` text flow; `--classic` old coverage-map. |
 | `ward calibrate [session\|refresh\|pose]` | yes | Re-measure the gate from guided passes (`session`), from recent unlocks (`refresh`), or rebuild your 3D face model (`pose`). `--text` for the terminal. |
 | `ward models [--remove-identity N \| --remove-condition C \| --forget-learned \| --json]` | yes | List or remove identities, conditions and learned models. |
 | `ward pam enable\|disable\|status` | yes | The PAM line, with backup/restore; offers to retire `pam_howdy`. |

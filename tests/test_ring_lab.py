@@ -1,4 +1,5 @@
 """tools/ring_lab.py without a camera: the scripted head, the live path on fake frames, every drawing."""
+import math
 import os
 import sys
 import unittest
@@ -44,7 +45,34 @@ class LivePath(unittest.TestCase):
             for _ in range(60):
                 clock.advance(1 / 30); out = cam.step()
             self.assertAlmostEqual(out["pose"][0], -20.0, delta=1.0)      # mirrored once
+            self.assertIn("span", out)
             cam.close()
+
+
+class SweepAndFollow(unittest.TestCase):
+    def test_variant_three_runs_the_real_sweep(self):
+        s = ring_lab.Session(); s.free = True
+        t = 0.0
+        while t < 30 and not (t and snap["complete"]):
+            t += 1 / 30
+            a = 2 * math.pi * t / 10
+            snap = s.step(t, (28 * math.cos(a), -(20 if math.sin(a) > 0 else 12) * math.sin(a)))
+        self.assertTrue(snap["complete"]); self.assertEqual(set(snap["ring"]["ticks"]), {1.0})
+        s.restart()
+        for _ in range(300):                                       # a level head lights nothing
+            t += 1 / 30; snap = s.step(t, (1.0, 3.0))
+        self.assertEqual(set(snap["ring"]["ticks"]), {0.0})
+
+    def test_furthest_readings_and_the_fold(self):
+        f = ring_lab.Follow()
+        for pose, span in (((0, 0), 1.0), ((30, 2), 1.0), ((-31, 0), 1.0), ((0, -22), 0.97), ((0, 9), 0.96), ((0, 12), 0.93), ((0, 3), 0.88)):
+            f.feed(pose, span)
+        self.assertEqual({k: round(v) for k, v in f.far.items()}, {"up": 12, "down": 22, "left": 31, "right": 30})
+        self.assertTrue(f.folded); self.assertIn("fell back to 3° while your head was still up", f.line())
+        f.reset()
+        for pose, span in (((0, 9), 0.96), ((0, 15), 0.92), ((0, 4), 0.99), ((0, 0), 1.0), ((0, -20), 0.9)):    # up, then level, then down
+            f.feed(pose, span)
+        self.assertFalse(f.folded); self.assertIn("did not fall back", f.line())
 
 
 class Drawings(unittest.TestCase):

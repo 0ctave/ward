@@ -487,6 +487,11 @@ def select_rows(rows: list, target, cue: str, samples_per_cell: int, tol: float 
         return None
     n_held = len(rows) // 3 if len(rows) >= 6 else 0
     cand, held = (rows[:-n_held], rows[-n_held:]) if n_held else (rows, [])
+    return pick_model(cand, samples_per_cell), held
+
+
+def pick_model(cand: list, samples_per_cell: int) -> list:
+    """The frames of `cand` (arrival order) that make the model."""
     # quality first, then SPREAD IN TIME: the top-quality frames cluster in one moment, and 3
     # consecutive frames gave a held-out p95 of 0.34 vs ~0.23 for 6 spread over the pass (review A9)
     keep = max(3, len(cand) - len(cand) // 3)
@@ -494,7 +499,7 @@ def select_rows(rows: list, target, cue: str, samples_per_cell: int, tol: float 
     best.sort()                                              # back to arrival order
     k = max(3, min(samples_per_cell, len(best)))
     pick = [best[round(j * (len(best) - 1) / (k - 1))] for j in range(k)] if k > 1 else best[:1]
-    return [cand[i] for i in dict.fromkeys(pick)], held
+    return [cand[i] for i in dict.fromkeys(pick)]
 
 
 OTHER_FACE_DIST = 0.6        # dlib units: the same person sits ≤ ~0.45 from their own median, others ≥ ~0.6
@@ -527,16 +532,17 @@ def drop_other_faces(caps: dict, limit: float = OTHER_FACE_DIST, scale: float = 
 
 
 def build_from_captures(st, caps: dict, poses: list, samples_per_cell: int, fuse,
-                        identity: str = "", condition: str = "", tol: float | None = None) -> tuple[int, dict, dict]:
+                        identity: str = "", condition: str = "", tol: float | None = None, split=None) -> tuple[int, dict, dict]:
     """Turn per-pose captured frames into enrolled models, holding out frames to measure the gate
     honestly (roadmap: fused setup). `caps[pose_index][spectrum]` = list of rows in arrival order
-    (see `select_rows`). Returns (models_added, dist_by_spectrum, extra_for_whitening).
+    (see `select_rows`; `split(rows, pose)` replaces it, for the sweep's two laps). Returns (models_added, dist_by_spectrum, extra_for_whitening).
     dist_by_spectrum[sp] = [(raw, whitened, light)] measured on the held-out frames against the
     finished store."""
     from collections import defaultdict
     holdout = defaultdict(list); extra = defaultdict(list); added = 0
     caps = drop_other_faces(caps, scale=float(getattr(st, "scale", 1.0) or 1.0))   # limit is in dlib units
-    splits = {(i, sp): select_rows(rows, poses[i][3], poses[i][1], samples_per_cell, tol)
+    split = split or (lambda rows, pose: select_rows(rows, pose[3], pose[1], samples_per_cell, tol))
+    splits = {(i, sp): split(rows, poses[i])
               for i in caps for sp, rows in caps[i].items()}
     # clear each target label ONCE up front (only THIS person's, THIS condition's) — and only labels
     # that produced a new model: a skipped or timed-out pose keeps its old models
@@ -545,10 +551,10 @@ def build_from_captures(st, caps: dict, poses: list, samples_per_cell: int, fuse
     for pose_i in sorted(caps):
         label = poses[pose_i][0].replace("2", "")            # a "…2" pass folds into its base label
         for sp in caps[pose_i]:
-            split = splits[(pose_i, sp)]
-            if split is None:
+            chosen = splits[(pose_i, sp)]
+            if chosen is None:
                 continue
-            model_rows, held = split
+            model_rows, held = chosen
             embs = [r[1] for r in model_rows]
             st.add(label, sp, fuse(embs), float(np.mean([r[0] for r in model_rows])), poses[pose_i][3], samples=embs,
                    identity=identity, condition=condition)

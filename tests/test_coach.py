@@ -165,6 +165,45 @@ class Coach(unittest.TestCase):
         self.assertGreater(amber("lost_far"), 50)
         self.assertEqual(amber("short"), 0)
 
+    # -- the sweep: 90 ticks round the shield
+    def _sweep(self, dark=True, t=1.0, reduce_motion=True, ticks=None, before=None, **kw):
+        ring = coach.TickRing(); ring.step(0.0, ticks or [1.0] * 30 + [0.0] * 60, before, still=True)
+        surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, 300, 300)
+        args = dict(nose=(0.7, -0.7), off=(), gaps=(), state="short", cue="sweep", progress=0.0, lean=None)
+        coach.draw_sweep(cairo.Context(surf), 300, 300, ring=ring, accent=(0.21, 0.52, 0.89), dark=dark, t=t, reduce_motion=reduce_motion,
+                         **{**args, **kw})
+        surf.flush()
+        return bytes(surf.get_data())
+
+    def test_sweep_states_differ_without_colour_and_without_motion(self):
+        def grey(buf):                                            # opacity alone: hue and brightness removed
+            return bytes(255 if a > 60 else 0 for a in buf[3::4])
+        seen = {k: grey(self._sweep(**kw)) for k, kw in {
+            "short": {}, "far": {"state": "far"}, "fast": {"state": "fast"}, "lost": {"state": "lost"}, "gaps": {"gaps": [2.0]},
+            "again": {"before": [1.0] * 90}, "off": {"off": range(60, 75)}}.items()}
+        names = list(seen)
+        for i, a in enumerate(names):
+            for b in names[i + 1:]:
+                self.assertGreater(sum(x != y for x, y in zip(seen[a], seen[b])), 60, f"{a} and {b} look the same")
+
+    def test_sweep_is_still_with_reduced_motion(self):
+        for kw in ({}, {"state": "far"}, {"state": "fast"}, {"gaps": [1.0]}, {"badge": "ok", "badge_age": 9.0}, {"busy": True}):
+            self.assertEqual(self._sweep(t=1.0, **kw), self._sweep(t=3.3, **kw), str(kw))
+
+    def test_sweep_follows_the_theme(self):
+        self.assertNotEqual(self._sweep(dark=True), self._sweep(dark=False))
+
+    def test_ring_keeps_the_first_lap_when_the_second_starts(self):
+        r = coach.TickRing()
+        for _ in range(200):
+            r.step(0.05, [1.0] * 90)
+        self.assertGreater(min(r.lit), 0.95)
+        for _ in range(200):
+            moving = r.step(0.05, [0.0] * 90, [1.0] * 90)
+        self.assertFalse(moving)                                  # it comes to rest, so the timer can stop
+        self.assertGreater(min(r.kept), 0.95); self.assertLess(max(r.lit), 0.05)
+        r.reset(); r.step(0.0, [0.0] * 90, None, still=True); self.assertLess(max(r.lit), 0.05)
+
 
 if __name__ == "__main__":
     unittest.main()

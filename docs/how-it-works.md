@@ -69,8 +69,8 @@ the keyboard is far from your embedding looking at the camera. The engine compar
 against *every* stored model and takes the best match — so the fix is one model per pose you actually
 use. (Windows Hello does exactly this with its "keep moving your head" enrollment.)
 
-Ward captures them in **one guided sweep**: a ring frames your face, an arrow points where to move,
-the ring fills as you hold each target. It covers the poses that matter at a laptop — straight on,
+Ward captures them in **one continuous sweep**: you turn your head slowly in a circle and the ring
+around the shield fills as each angle is captured. It covers the poses that matter at a laptop — straight on,
 **looking down at the keyboard** (where your face is when a `sudo` prompt appears), tilted and turned
 left/right, leaning in and back — and interpolates the angles in between. With enough frames it
 solves for *your* own 3D face model, so head pose is then measured against your geometry, not a
