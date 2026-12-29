@@ -56,6 +56,7 @@ class World:
         self.keys_after_done: dict[float, list[str]] = {}   # seconds after the FIRST done card → keys
         self.t_done = None
         self.no_frame: tuple[float, float] | None = None
+        self.points = False                             # True: boxes carry detector points, and those give the pose
         self.t0 = None
 
     def face(self, t: float) -> bool:
@@ -63,6 +64,10 @@ class World:
 
     def light_at(self, t: float) -> str:
         return self.light
+
+    def slipped(self, pose) -> bool:
+        """With `points`: have dlib's landmarks left the face at this pose?"""
+        return False
 
     def frame_ok(self, t: float) -> bool:
         return not (self.no_frame and self.no_frame[0] <= t < self.no_frame[1])
@@ -132,11 +137,11 @@ class FakeModels:
     max_height = 320
     sp68 = None
     has_dlib = True                 # the harness feeds synthetic 68-point landmarks → default arrival band
-    detector_kind = "yunet"
     recogniser_kind = "dlib"
 
     def __init__(self, world: World, clock: Clock):
         self.world, self.clock = world, clock
+        self.detector_kind = "yunet" if world.points else "hog"
 
     def preload_pose(self):
         pass
@@ -146,9 +151,18 @@ class FakeModels:
         if not self.world.face(t):
             return None
         w = self.world.face_w
-        return Box(160 - w // 2, 90 - w // 2, w, w)
+        if not self.world.points:
+            return Box(160 - w // 2, 90 - w // 2, w, w)
+        # the five points of a head at this display pose (camera yaw = -display yaw), undoing pose.from_detector
+        yaw, pitch = self.world.pose(t)
+        eyes, drop = 0.4 * w, 0.44 * w
+        nose = np.array([0.47 * eyes * np.tan(np.radians(-yaw)), (0.51 - 0.0072 * pitch) * drop])
+        pts = np.array([[-eyes / 2, 0], [eyes / 2, 0], nose, [-eyes / 3, drop], [eyes / 3, drop]]) + [160, 80]
+        return Box(160 - w // 2, int(round(pts[2, 1] - (0.49 - 0.007 * pitch) * w)), w, w, pts)
 
     def landmarks68(self, gray, box):
+        if self.world.points and not self.world.slipped(self.world.pose(self.clock() - self.world.t0)):
+            return posemod.stub68_from5(box.lm5)
         return np.zeros((68, 2), np.float32)
 
 
