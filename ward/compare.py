@@ -30,7 +30,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import hw, ui
+from . import ui
 from .engine import config as cfgmod, recognise
 from .engine.detect import Box, Models, fuse
 from .setupflow import RECOGNISERS
@@ -325,7 +325,6 @@ def record(name: str, kinds: list[str]) -> int:
     embedders = {k: Models(rec["detector"], rec["max_height"], rec.get("accel", "cpu"), k) for k in kinds}
     for m in embedders.values():
         m.preload()
-    hw.one_omp_thread()                              # hundreds of faces to measure
     engine = Engine(cfg, _Keep(rec["detector"], rec["max_height"], rec.get("accel", "cpu")))
     paths, notes = cfgmod.camera_paths(cfg)
     for n in notes:

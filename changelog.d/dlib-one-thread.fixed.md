@@ -1,0 +1,1 @@
+- Recognition with dlib no longer spreads tiny jobs over every core: about 20 ms per face instead of 90 to 190 on the reference machine, and far less processor time

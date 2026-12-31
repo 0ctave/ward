@@ -324,6 +324,8 @@ class Models:
             return self.arc.embed(rgb, self.points5(rgb, box))
         if self.recogniser_kind == "sface":
             return self.sface.embed(rgb, self.points5(rgb, box))
+        from .. import hw
+        hw.one_omp_thread()
         shape = self.landmarks5(rgb, box)
         vec = np.asarray(self.rec.compute_face_descriptor(rgb, shape, 1), dtype=np.float64)
         return vec / (np.linalg.norm(vec) or 1.0)

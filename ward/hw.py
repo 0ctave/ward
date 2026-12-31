@@ -1,6 +1,8 @@
 """Hardware profile: what this machine offers and how ward uses it (DESIGN.md §3a)."""
 from __future__ import annotations
 
+import ctypes
+import threading
 import os
 import shutil
 import subprocess
@@ -83,18 +85,29 @@ def apply(p: Profile | None = None) -> int:
     return n
 
 
+_omp: list | None = None
+_here = threading.local()
+
+
 def one_omp_thread() -> bool:
     """dlib's maths library splits many tiny jobs over every core with OpenMP, and the threads mostly
-    wait for each other. One thread for the calling thread's work from here on; False when there is no OpenMP."""
-    import ctypes
+    wait for each other. One thread instead, for whatever the CALLING thread runs from here on (OpenMP
+    keeps the number per thread, and the daemon answers each attempt on a new one). OpenCV asks for its
+    own number (`apply`), so it is not affected. Cheap after the first call; never raises."""
+    global _omp
+    if getattr(_here, "done", False):
+        return bool(_omp)
     try:
-        with open("/proc/self/maps") as f:
-            libs = {ln.split(None, 5)[-1].strip() for ln in f if any(x in ln for x in ("libgomp", "libomp", "libiomp"))}
-        for lib in libs:
-            ctypes.CDLL(lib).omp_set_num_threads(1)
-        return bool(libs)
+        if _omp is None:
+            with open("/proc/self/maps") as f:
+                libs = {ln.split(None, 5)[-1].strip() for ln in f if any(x in ln for x in ("libgomp", "libomp", "libiomp"))}
+            _omp = [ctypes.CDLL(p).omp_set_num_threads for p in sorted(libs)]
+        for fn in _omp:
+            fn(1)
     except (OSError, AttributeError):
-        return False
+        _omp = _omp or []
+    _here.done = True
+    return bool(_omp)
 
 
 def dnn_target(accel: str, p: Profile | None = None) -> tuple[int, int]:
