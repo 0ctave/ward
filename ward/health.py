@@ -209,6 +209,7 @@ def collect(user: str | None = None, cfg: dict | None = None, probe_cameras: boo
     except PermissionError:
         sec.items.append(Item("info", "Registered faces can only be read with the admin password"))
     except storemod.StoreError as e:
+        out["saved_for"] = e.saved_for
         sec.items.append(Item("fail", str(e), ["enroll", "--fresh"], "Re-enrol"))
 
     # ---- keyring + PAM

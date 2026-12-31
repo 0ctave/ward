@@ -1,1 +1,1 @@
-- The app and the enrolment window show all their icons when started with sudo on NixOS, and no longer use two icons that recent GNOME dropped
+- The app and the enrolment window show all their icons when started with sudo, open on Wayland there too, and no longer use two icons that recent GNOME dropped

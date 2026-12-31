@@ -68,14 +68,27 @@ def icon_dirs(known=(), roots=("/run/current-system/sw/share", "/usr/local/share
     return [d for d in (os.path.join(r, "icons") for r in roots) if d not in known and os.path.isdir(d)]
 
 
+def icon_theme(name: str, dirs) -> str:
+    """The icon theme to use. Under sudo on X11, GTK is told the user's own theme, which root may not
+    have, and it does not fall back to Adwaita by itself: most icons were broken pictures."""
+    has = lambda n: any(os.path.isfile(os.path.join(d, n, "index.theme")) for d in dirs)
+    return "Adwaita" if not has(name) and has("Adwaita") else name
+
+
+def use_user_session() -> None:
+    """Point GTK at the invoking user's Wayland session. Before the first `import Gtk`: that import opens
+    the display, and a root process that is told later has already settled for X11."""
+    for k, v in user_wayland_env().items():
+        os.environ.setdefault(k, v)
+
+
 # ------------------------------------------------------------------ GTK ----
 class GtkDisplay:
     name = "gtk4-wayland"
     snapshot = False          # consumes pre-drawn canvases
 
     def __init__(self, title: str, width: int, height: int):
-        for k, v in user_wayland_env().items():
-            os.environ.setdefault(k, v)
+        use_user_session()
         if os.geteuid() == 0:
             # GTK4's accessibility backend is what tries to acquire a session bus ("Unable to
             # acquire session bus" as root, where there is none). A camera preview needs no AT-SPI.
@@ -324,6 +337,7 @@ def open_display(title: str, width: int, height: int, prefer: str = "gtk", kind:
         return StreamDisplay(title, width, height)
     if kind in ("enroll", "emitter", "lab", "calibrate") and prefer == "gtk":
         try:
+            use_user_session()
             from . import appui
             cls = {"enroll": appui.EnrollWindow, "emitter": appui.EmitterWindow, "lab": appui.LabWindow, "calibrate": appui.CalibrateWindow}[kind]
             return cls(title, width, height, **kw)

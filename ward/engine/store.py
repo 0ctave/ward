@@ -244,7 +244,7 @@ class Store:
 
 
 class StoreError(Exception):
-    pass
+    saved_for = ""      # the recogniser the faces were saved with, when that is what does not fit
 
 
 def path_for(user: str) -> Path:
@@ -268,7 +268,9 @@ def load(user: str, recogniser: str | None = None, scale: float = 1.0) -> Store:
         raise StoreError(f"model store version {data.get('version')} not supported (expected {VERSION})")
     have = data.get("recogniser")
     if have != want:
-        raise StoreError(f"model store was written with recogniser {have}, config now uses {want}; re-enroll (`sudo ward enroll --fresh`)")
+        e = StoreError(f"model store was written with recogniser {have}, config now uses {want}; re-enroll (`sudo ward enroll --fresh`)")
+        e.saved_for = str(have or "")
+        raise e
     st.created = data.get("created", "")
     st.calib = data.get("calib", st.calib)
     for m in data.get("models", []):

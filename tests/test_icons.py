@@ -18,6 +18,21 @@ class Icons(unittest.TestCase):
             self.assertEqual(display.icon_dirs([], roots), [a])          # b has no icons, c does not exist
             self.assertEqual(display.icon_dirs([a], roots), [])          # already searched: not twice
 
+    def test_a_theme_root_does_not_have_falls_back(self):
+        with tempfile.TemporaryDirectory() as d:
+            for n in ("Adwaita", "Mine"):
+                os.makedirs(os.path.join(d, n)); open(os.path.join(d, n, "index.theme"), "w").close()
+            self.assertEqual(display.icon_theme("Papirus-Dark", ["/nowhere", d]), "Adwaita")
+            self.assertEqual(display.icon_theme("Mine", [d]), "Mine")
+            self.assertEqual(display.icon_theme("Papirus-Dark", ["/nowhere"]), "Papirus-Dark")    # nothing better to offer
+
+    def test_the_session_is_set_before_gtk_is_imported(self):
+        """Importing GTK opens the display: told later, a root window stays on X11."""
+        src = open(os.path.join(WARD, "app.py"), encoding="utf-8").read(); main = src[src.index("def main("):]
+        self.assertLess(main.index("use_user_session()\n"), main.index("import gi"))
+        src = open(os.path.join(WARD, "display.py"), encoding="utf-8").read(); main = src[src.index("def open_display("):]
+        self.assertLess(main.index("use_user_session()"), main.index("import appui"))
+
     def test_the_window_belongs_to_the_desktop_entry(self):
         """Otherwise the dock and Alt+Tab show a generic icon."""
         app_id = re.search(r'application_id="([^"]+)"', open(os.path.join(WARD, "app_window.py"), encoding="utf-8").read()).group(1)

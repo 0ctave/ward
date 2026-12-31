@@ -1023,8 +1023,12 @@ class App(Adw.Application):
         on = bool(rep.get("pam"))
         rows = history.of_user(rep["rows"], rep["user"])
         known = history.registered(rep, self.people, rows)
+        other = history.saved_for(rep, self.people, rows)
+        if other:
+            known = False
+            self._saved_for_other(p, rep, other)
         setup = known is False or (not on and known is None)
-        if setup:                                    # not set up yet → lead straight into the guided wizard
+        if setup and not other:                                    # not set up yet → lead straight into the guided wizard
             g = self._group(p, "Get started", "Nobody is registered yet, so every prompt asks for the password." if on else
                             "Set up face unlock in a few guided steps, right here in this window.")
             self._row(g, "Set up Ward", "Find the cameras, register your face, then turn face unlock on.", "system-run-symbolic",
@@ -1052,6 +1056,19 @@ class App(Adw.Application):
                   "Your password always works too." if on else "Every prompt asks for your password.", "avatar-default-symbolic", suffix=sw)
         self._overview_places(p, rep, rows, on, known, now)
         self._overview_todo(p, rep, on, setup)
+
+    def _saved_for_other(self, p, rep, other):
+        """Faces are saved, but the recogniser in use cannot read them: going back needs no new registration."""
+        now, was = RECOGNISERS.get(rep.get("recogniser"), "the new recogniser"), RECOGNISERS[other]
+        g = self._group(p, "Your face needs a decision", f"Your face was saved for {was}, and Ward now uses {now}, which cannot read it. "
+                        "Until you choose, every prompt asks for the password.")
+        arcface, dlib = self._adv_recognisers()
+        if {"arcface": arcface, "dlib": dlib}.get(other):
+            self._row(g, f"Go back to {was}", "Your saved face works again right away", "edit-undo-symbolic", f"Use {was}",
+                      lambda: self._quiet_cmd(["recogniser", "use", other], f"Ward uses {was} again", people=True), style="suggested-action")
+        self._row(g, f"Keep {now}", "Register again. This replaces the saved face", "avatar-default-symbolic", "Register",
+                  lambda: self.confirm("Register your face again?", f"This replaces the face saved for {was}. Nothing is deleted if you stop before the end.", "Register",
+                                       lambda: self._people_camera(ENROL), destructive=False))
 
     def _overview_places(self, p, rep, rows, on, known, now):
         real = history.visits(rows)[-history.WINDOW:]
@@ -1117,13 +1134,16 @@ class App(Adw.Application):
         people = None if self.people is None else pv.roster(self.people, user)
         uses = {x["identity"]: pv.unlocks(rep["rows"], x["identity"], user) for x in people or ()}
         # the date is in the key because the page says "today"
-        key = repr((user, people, uses, getattr(self, "calibrated", ""), GLib.DateTime.new_now_local().format("%F")))
+        other = history.saved_for(rep, self.people, history.of_user(rep["rows"], user))
+        key = repr((other, user, people, uses, getattr(self, "calibrated", ""), GLib.DateTime.new_now_local().format("%F")))
         if self._groups.get(p) and getattr(self, "_people_key", None) == key:
             return
         self._people_key = key
         focus = self.win.get_focus()
         had_focus = focus is not None and focus.is_ancestor(p)
         self._clear(p)
+        if other:
+            self._saved_for_other(p, rep, other); return
         if people is None:
             g = self._group(p, "Who can unlock this login", "Face data can only be read by an administrator.")
             self._row(g, "See who is registered", "Asks for the administrator password", "changes-prevent-symbolic", "Show people",

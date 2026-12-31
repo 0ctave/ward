@@ -1,0 +1,1 @@
+- After switching recogniser, the app says your saved face belongs to the other one and offers to go back, instead of “Nobody is registered yet”

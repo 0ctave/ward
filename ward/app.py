@@ -142,14 +142,13 @@ def describe_stats(s: dict) -> str:
 def main(argv=None) -> int:
     """Load GTK, prepare the environment, then build and run the window (ward/app_window.py).
 
-    The order is the one the single-closure version had: GTK is imported first, the environment
-    is set after, the window classes are defined last."""
+    Order matters: the user's session first, because importing GTK opens the display; then GTK and
+    what depends on its version; the window classes last."""
+    from .display import gl_renderer, use_user_session
+    use_user_session()
     import gi
     gi.require_version("Gtk", "4.0"); gi.require_version("Adw", "1")
     from gi.repository import Adw, GLib, Gtk  # noqa: F401
-    from .display import gl_renderer, user_wayland_env
-    for k, v in user_wayland_env().items():
-        os.environ.setdefault(k, v)
     os.environ.setdefault("GSK_RENDERER", gl_renderer(Gtk))
     ROOT = os.geteuid() == 0
     if ROOT:

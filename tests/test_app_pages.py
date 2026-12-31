@@ -246,5 +246,24 @@ class Pages(unittest.TestCase):
         a._people_camera(["calibrate"]); self.assertEqual(len(said), 1)
 
 
+@unittest.skipIf(WHY, WHY)
+class SavedForAnotherRecogniser(unittest.TestCase):
+    def test_go_back(self):
+        """The one button that makes the saved face work again runs the switch, on both pages."""
+        from tools import ui_home
+        for build in (ui_home.overview_other, ui_home.people_other):
+            build(); app = ui_home._keep[-1]; app.runner = r = FakeRunner()
+            app.confirm = lambda *a, **k: self.fail("going back loses nothing: no question")
+            todo, found = [app.stack.get_visible_child()], []
+            while todo:
+                w = todo.pop(); c = w.get_first_child()
+                if isinstance(w, Gtk.Button) and w.get_label() == "Use dlib":
+                    found.append(w)
+                while c:
+                    todo.append(c); c = c.get_next_sibling()
+            self.assertEqual(len(found), 1); found[0].emit("clicked")
+            self.assertEqual([c[0] if isinstance(c, tuple) else c for c in r.calls][:1], [["recogniser", "use", "dlib"]])
+
+
 if __name__ == "__main__":
     unittest.main()

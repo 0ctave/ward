@@ -121,6 +121,19 @@ class State(unittest.TestCase):
         self.assertFalse(history.registered(self.rep(closed), None, [row(), row(why="no-models")]))
         self.assertIsNone(history.registered(self.rep(closed), None, [row(why="no-face")]))
 
+    def test_saved_for_another_recogniser(self):
+        why = "model store was written with recogniser {}, config now uses {}; re-enroll (`sudo ward enroll --fresh`)"
+        bad = dict(row(why="store"), detail="via gdm-password; " + why.format("dlib_face_recognition_resnet_model_v1", "arcface:mbf"))
+        rep = lambda rk, **k: {**self.rep(), "recogniser": rk, **k}
+        f = history.saved_for
+        self.assertEqual(f(rep("arcface", saved_for="dlib_face_recognition_resnet_model_v1"), None, []), "dlib")   # root reads the store
+        self.assertEqual(f(rep("arcface"), None, [row(), bad]), "dlib")                    # not root: the newest attempt says it
+        self.assertEqual(f(rep("arcface"), None, [bad, row()]), "")                        # it has worked since
+        self.assertEqual(f(rep("dlib"), None, [bad]), "")                                  # already switched back
+        self.assertEqual(f(rep("arcface"), [{"owner": True, "models": {"ir": 4}}], [bad]), "")   # registered again
+        self.assertEqual(f(rep("arcface", saved_for="arcface:r50"), None, []), "")         # same recogniser, other variant
+        self.assertEqual(f(rep("dlib", saved_for="arcface:mbf"), None, []), "arcface")
+
     def test_log_problem(self):
         p = Path(tempfile.mkdtemp()) / "log"
         self.assertEqual(history.log_problem(p), "")                                 # never written: no attempts, not a problem

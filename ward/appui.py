@@ -83,10 +83,13 @@ def _load_css() -> None:
     prov = Gtk.CssProvider()
     prov.load_from_data(CSS)
     Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), prov, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
-    from .display import icon_dirs
+    from .display import icon_dirs, icon_theme
     icons = Gtk.IconTheme.get_for_display(Gdk.Display.get_default())
     for d in icon_dirs(icons.get_search_path() or ()):
         icons.add_search_path(d)
+    st = Gtk.Settings.get_default(); name = st.get_property("gtk-icon-theme-name") or ""
+    if icon_theme(name, icons.get_search_path() or ()) != name:
+        st.set_property("gtk-icon-theme-name", "Adwaita")
     _css_loaded = True
 
 
