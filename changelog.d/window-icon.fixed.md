@@ -1,0 +1,1 @@
+- The dock and Alt+Tab show the Ward icon for its window, and GTK no longer warns about the renamed renderer

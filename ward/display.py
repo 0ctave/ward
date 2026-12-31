@@ -57,6 +57,11 @@ def user_wayland_env() -> dict[str, str]:
     return env
 
 
+def gl_renderer(Gtk) -> str:
+    """GTK's GL renderer (texture uploads stay on the GPU): "ngl" was renamed "gl" in GTK 4.14."""
+    return "gl" if (Gtk.get_major_version(), Gtk.get_minor_version()) >= (4, 14) else "ngl"
+
+
 def icon_dirs(known=(), roots=("/run/current-system/sw/share", "/usr/local/share", "/usr/share")) -> list[str]:
     """System icon folders GTK is not searching yet. sudo and pkexec drop XDG_DATA_DIRS, and on NixOS
     that is the only thing pointing at the icon theme: as root most icons were missing."""
@@ -71,7 +76,6 @@ class GtkDisplay:
     def __init__(self, title: str, width: int, height: int):
         for k, v in user_wayland_env().items():
             os.environ.setdefault(k, v)
-        os.environ.setdefault("GSK_RENDERER", "ngl")     # GL renderer: texture uploads stay on the GPU
         if os.geteuid() == 0:
             # GTK4's accessibility backend is what tries to acquire a session bus ("Unable to
             # acquire session bus" as root, where there is none). A camera preview needs no AT-SPI.
@@ -82,6 +86,7 @@ class GtkDisplay:
             from gi.repository import Gdk, GLib, Gtk
         except (ImportError, ValueError) as e:
             raise DisplayUnavailable(f"PyGObject/GTK4 not available: {e}")
+        os.environ.setdefault("GSK_RENDERER", gl_renderer(Gtk))
         self.Gdk, self.GLib, self.Gtk = Gdk, GLib, Gtk
         if not Gtk.init_check():
             raise DisplayUnavailable("GTK could not open a display (no Wayland/X11 session reachable)")

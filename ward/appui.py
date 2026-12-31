@@ -597,9 +597,8 @@ class _Shell:
         from .display import user_wayland_env
         for k, v in user_wayland_env().items():
             os.environ.setdefault(k, v)
-        # the GL renderer was renamed "ngl" -> "gl" in GTK 4.14; use the new name where it exists
-        os.environ.setdefault("GSK_RENDERER",
-                              "gl" if (Gtk.get_major_version(), Gtk.get_minor_version()) >= (4, 14) else "ngl")
+        from .display import gl_renderer
+        os.environ.setdefault("GSK_RENDERER", gl_renderer(Gtk))
         if os.geteuid() == 0:
             os.environ.setdefault("GTK_A11Y", "none")
         if not Gtk.init_check():

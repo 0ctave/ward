@@ -147,10 +147,10 @@ def main(argv=None) -> int:
     import gi
     gi.require_version("Gtk", "4.0"); gi.require_version("Adw", "1")
     from gi.repository import Adw, GLib, Gtk  # noqa: F401
-    from .display import user_wayland_env
+    from .display import gl_renderer, user_wayland_env
     for k, v in user_wayland_env().items():
         os.environ.setdefault(k, v)
-    os.environ.setdefault("GSK_RENDERER", "ngl")
+    os.environ.setdefault("GSK_RENDERER", gl_renderer(Gtk))
     ROOT = os.geteuid() == 0
     if ROOT:
         os.environ.setdefault("GTK_A11Y", "none")
