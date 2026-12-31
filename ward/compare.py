@@ -86,8 +86,9 @@ class _Keep(Models):
         return Shot(np.ascontiguousarray(rgb[y0:y1, x0:x1]), Box(box.x - x0, box.y - y0, box.w, box.h, lm5))
 
 
-def take(cap, engine, seconds: float = SECONDS, tick=None) -> dict[str, list[tuple]]:
-    """{spectrum: [(quality, Shot, (yaw, pitch))]} from the live cameras, `EVERY_S` apart."""
+def take(cap, engine, seconds: float = SECONDS, tick=None, looks: dict | None = None) -> dict[str, list[tuple]]:
+    """{spectrum: [(quality, Shot, (yaw, pitch))]} from the live cameras, `EVERY_S` apart.
+    `looks` receives {spectrum: [was this picture too dark?]}, to say why a camera saw nobody."""
     from .engine import pose
     rec, cams = engine.cfg["recognition"], engine.cfg["cameras"]
     rows: dict[str, list[tuple]] = {}
@@ -103,6 +104,8 @@ def take(cap, engine, seconds: float = SECONDS, tick=None) -> dict[str, list[tup
             seen[sp] = fr.t
             o = engine._observe(fr, sp, cams, rec, near.get(sp), cap)
             near[sp] = o.box
+            if looks is not None:
+                looks.setdefault(sp, []).append(bool(o.dark))
             if o.embedding is not None:
                 p = pose.from_detector(o.box)
                 rows.setdefault(sp, []).append((o.quality.score(), o.embedding, (p.yaw, p.pitch) if p else (0.0, 0.0)))
@@ -304,6 +307,12 @@ def bar(done: float, counts: dict) -> None:
     print(f"\r\033[K  [{'█' * n}{'·' * (30 - n)}] {max(0, SECONDS * (1 - done)):3.0f} s   faces: {seen}", end="", flush=True)
 
 
+def too_dark(sp: str, looks: dict, cap) -> bool:
+    """Most of this camera's pictures were dark, or the capture gave colour up because the room is."""
+    seen = looks.get(sp, [])
+    return sum(seen) * 2 > len(seen) or (sp == "rgb" and "ir" in looks and "rgb" not in cap.spectra)
+
+
 def record(name: str, kinds: list[str]) -> int:
     """Both parts for one person, then their measurements to disk."""
     from .engine import emitter as emitmod
@@ -328,7 +337,7 @@ def record(name: str, kinds: list[str]) -> int:
             ui.info("First stand up and sit down again, and change the light if you can: a real unlock is never the same moment.")
         for attempt in range(2):
             ui.pause("Press Enter to start")
-            cap = em = None
+            cap = em = None; looks: dict = {}; dark: set = set()
             try:
                 cap = Capture({sp: paths[sp] for sp in SPECTRA if paths.get(sp)})
                 try:
@@ -340,7 +349,8 @@ def record(name: str, kinds: list[str]) -> int:
                 except Exception:
                     em = None                        # no switchable light: the driver lights it by itself
                 cap.warm_up(5)
-                rows = take(cap, engine, SECONDS, bar)
+                rows = take(cap, engine, SECONDS, bar, looks)
+                dark = {sp for sp in SPECTRA if paths.get(sp) and too_dark(sp, looks, cap)}
             except CaptureError as e:
                 print(); ui.fail(str(e)); return 1
             finally:
@@ -349,12 +359,16 @@ def record(name: str, kinds: list[str]) -> int:
                 if cap is not None:
                     cap.close()
             print()
-            few = [SPECTRA[sp].lower() for sp in SPECTRA if paths.get(sp) and len(rows.get(sp, ())) < MIN_FACES]
+            few = [sp for sp in SPECTRA if paths.get(sp) and len(rows.get(sp, ())) < MIN_FACES]
             rows = {sp: r for sp, r in rows.items() if len(r) >= MIN_FACES}
             if not few:
                 break
-            if attempt == 0:
-                ui.warn(f"The {' and '.join(few)} camera did not see the face well enough. Once more, a little closer and with more light.")
+            if attempt == 0 and rows and set(few) <= dark:
+                ui.warn(f"It is too dark for the {' and '.join(SPECTRA[sp].lower() for sp in few)} camera.")
+                if not ui.confirm("Turn on a light and record this part again? (n = go on without that camera)", default=True):
+                    break
+            elif attempt == 0:
+                ui.warn(f"The {' and '.join(SPECTRA[sp].lower() for sp in few)} camera did not see the face well enough. Once more, a little closer and with more light.")
         if not rows:
             ui.fail("The face was not seen well enough. Nothing was saved."); return 1
         ui.info("measuring…")

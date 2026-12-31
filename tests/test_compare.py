@@ -122,6 +122,15 @@ class Taking(unittest.TestCase):
         json.dumps(out)                                                                           # numbers only, no picture
 
 
+    def test_says_when_it_is_too_dark(self):
+        cap = mock.Mock(spectra=["ir", "rgb"])
+        self.assertTrue(compare.too_dark("rgb", {"ir": [False] * 9, "rgb": [False] + [True] * 8}, cap))
+        self.assertFalse(compare.too_dark("rgb", {"ir": [False] * 9, "rgb": [False] * 9}, cap))       # light enough, just no face
+        cap.spectra = ["ir"]                                                                              # given up in the dark
+        self.assertTrue(compare.too_dark("rgb", {"ir": [False] * 9, "rgb": [False]}, cap))
+        self.assertFalse(compare.too_dark("ir", {"ir": [False] * 9, "rgb": [False]}, cap))
+
+
 class Files(unittest.TestCase):
     def setUp(self):
         self.d = Path(tempfile.mkdtemp()) / "compare"
