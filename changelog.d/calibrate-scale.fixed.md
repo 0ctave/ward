@@ -1,0 +1,1 @@
+- `ward calibrate` with ArcFace or SFace measured distances on the wrong scale and tended to set the loosest limit. If you calibrated with ArcFace that way, run it again

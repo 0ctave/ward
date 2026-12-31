@@ -1,0 +1,1 @@
+- Setup keeps SFace when it is the chosen recogniser, instead of replacing it with ArcFace

@@ -137,7 +137,7 @@ def wiz_no_keyring(): return _wiz(report(native=False), [ALEX], _stage(2))
 
 
 def _adv(rep, *opened):
-    a = Page(rep); a._adv_open = set(opened); a._adv_recognisers = lambda: (False, True)
+    a = Page(rep); a._adv_open = set(opened); a._adv_recognisers = lambda: {"arcface": False, "dlib": True, "sface": False}
     a._advanced(rep)
     a.stack.set_transition_type(Gtk.StackTransitionType.NONE); a.stack.set_visible_child_name("advanced")
     return a.win
@@ -181,7 +181,7 @@ def drive():
         out = '{"people": []}' if argv[0] == "models" else "that is not the current login password" if rc == 1 else "ok"
         return ["sh", "-c", f"echo '{out}'; sleep 0.05; exit {rc}"]
     aw.priv_cmd = cmd
-    a._adv_recognisers = lambda: (state["cfg"]["recognition"]["recogniser"] == "arcface", False)
+    a._adv_recognisers = lambda: {"arcface": state["cfg"]["recognition"]["recogniser"] == "arcface", "dlib": False, "sface": False}
     aw.cfgmod = type("C", (), {"load": staticmethod(lambda: state["cfg"])})
     aw.pammod = type("P", (), {"status": staticmethod(lambda: {"enabled": state["pam"], "current": state["pam"], "native": state["pam"]}),
                                "native_available": staticmethod(lambda: True),

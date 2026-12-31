@@ -253,11 +253,16 @@ def path_for(user: str) -> Path:
     return config.MODELS_DIR / f"{user}.json"
 
 
-def load(user: str, recogniser: str | None = None, scale: float = 1.0) -> Store:
+def load(user: str, recogniser: str | None = None, scale: float | None = None) -> Store:
     """`recogniser`: the embedding space the caller will produce (Models.recogniser_name). A store
-    written in another space raises StoreError — its models cannot be compared, re-enroll."""
+    written in another space raises StoreError — its models cannot be compared, re-enroll.
+    `scale` follows from the recogniser when not given: without it, gates measured on the store
+    would be in another unit than the engine's."""
     p = path_for(user)
     want = recogniser or RECOGNISER
+    if scale is None:
+        from . import recognise
+        scale = recognise.scale_of(want)
     st = Store(user=user, path=p, recogniser=want, scale=scale)
     try:
         text = p.read_text()                 # not p.exists() first: from Python 3.14 that says False when it may not look

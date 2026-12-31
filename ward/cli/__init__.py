@@ -125,8 +125,10 @@ def main(argv=None) -> int:
     asp.add_argument("action", choices=["status", "on", "off", "test"]); asp.add_argument("dir", nargs="?", default="")
     asp.set_defaults(fn=cmd_antispoof)
 
-    rg = sub.add_parser("recogniser", help="status | install [mbf|r50|sface] | use dlib|arcface|sface — the embedding network (root for install/use)")
-    rg.add_argument("action", choices=["status", "install", "use"]); rg.add_argument("variant", nargs="?", default="mbf")
+    rg = sub.add_parser("recogniser", help="status | install [mbf|r50|sface] | use dlib|arcface|sface | compare [NAME] — the embedding network (root except status)")
+    rg.add_argument("action", choices=["status", "install", "use", "compare"])
+    rg.add_argument("variant", nargs="?", default="", help="install: mbf (default) | r50 | sface · use: dlib | arcface | sface · compare: who is in front of the camera (none: only show the results)")
+    rg.add_argument("--forget", action="store_true", help="compare: delete the measurements of NAME, or of everyone")
     rg.add_argument("-y", "--yes", action="store_true"); rg.set_defaults(fn=cmd_recogniser)
 
     lg = sub.add_parser("log", help="recent authentication attempts; --summary for rates and latency, --follow to watch")

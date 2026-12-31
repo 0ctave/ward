@@ -100,14 +100,30 @@ class SFaceBackend(unittest.TestCase):
             recognise.install_sface(fetch=lambda url: b"not a model", say=lambda *_: None)
         self.assertFalse(recognise.sface_available())
 
+    def test_faces_from_the_swapped_colours_are_refused(self):
+        """Either version must refuse the other's store: the password, not a wrong reading."""
+        self.assertNotEqual(recognise.SFACE_STORE, "sface")
+        self.assertEqual(recognise.store_name("sface"), recognise.SFACE_STORE)
+        self.assertEqual(recognise.store_name("dlib"), recognise.DLIB_NAME)
+        st = store.Store(user="sfold", path=store.config.MODELS_DIR / "sfold.json", recogniser="sface")
+        st.add("front", "ir", np.ones(128) / np.sqrt(128), 1.0); st.save()
+        with self.assertRaises(store.StoreError) as e:
+            store.load("sfold", recognise.SFACE_STORE)
+        self.assertEqual(e.exception.saved_for, "sface")
+
+    def test_a_store_loads_in_wards_units_without_being_told(self):
+        """`ward calibrate` loaded it unscaled and so measured the loosest gate there is."""
+        for kind, radius in (("sface", recognise.SFACE_RADIUS), ("arcface", recognise.ARCFACE_RADIUS), ("dlib", 0.6)):
+            self.assertAlmostEqual(store.load("nobody", recognise.store_name(kind)).scale, 0.6 / radius)
+
     def test_store_refuses_a_sface_mismatch(self):
-        st = store.Store(user="sfident", path=store.config.MODELS_DIR / "sfident.json", recogniser="sface")
+        st = store.Store(user="sfident", path=store.config.MODELS_DIR / "sfident.json", recogniser=recognise.SFACE_STORE)
         st.add("C/level", "ir", np.ones(128) / np.sqrt(128), 0.9, None)
         st.save()
         with self.assertRaises(store.StoreError):
             store.load("sfident")                              # default = dlib space
-        back = store.load("sfident", "sface", recognise.scale_factor(recognise.SFACE_RADIUS))
-        self.assertEqual(back.recogniser, "sface"); self.assertEqual(back.dim, 128)
+        back = store.load("sfident", recognise.SFACE_STORE, recognise.scale_factor(recognise.SFACE_RADIUS))
+        self.assertEqual(back.recogniser, recognise.SFACE_STORE); self.assertEqual(back.dim, 128)
 
     def test_real_model_when_present(self):
         """If the pinned SFace ONNX is already on disk (scratchpad), run it end to end."""

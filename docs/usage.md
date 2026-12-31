@@ -188,7 +188,8 @@ harness only on synthetic, faceless frames.)
 | `ward keyring status\|enable\|disable\|repair` | yes* | Seal your login password so a face login unlocks the keyring; `repair` restores keyring PAM lines an old experiment disabled. |
 | `ward daemon status\|enable\|disable` | yes* | The resident engine (`ward.service`) that keeps the models loaded for faster unlocks. |
 | `ward emitter probe\|toggle-bench\|check` | yes | Find the IR LED control by measurement, benchmark its switch (enables the shadow liveness test), or view IR/RGB side by side. |
-| `ward recogniser status\|install [mbf\|r50]\|use dlib\|arcface` | yes* | The embedding network: dlib (distro) or ArcFace (downloaded, pinned by checksum). |
+| `ward recogniser status\|install [mbf\|r50\|sface]\|use dlib\|arcface\|sface` | yes* | The embedding network: dlib (distro), ArcFace or SFace (downloaded, pinned by checksum). |
+| `ward recogniser compare [NAME] [--forget]` | yes | Compares the installed recognisers on your own cameras. Run it with your name, then with another person's: about a minute each, three people or more tell the most. Without a name it shows the results. Saves measurements of the face, never pictures; changes neither the registered faces nor the settings. |
 | `ward antispoof status\|on\|off\|test DIR` | yes* | The anti-spoof CNN voter (bundled MiniFASNetV2); `test` scores a folder of frames. |
 | `ward tune [section.key VALUE \| policy LEVEL]` | yes | Show or change the config (validated); set the security preset. |
 | `ward log [--summary\|--follow\|--json]` | no* | Recent attempts; summary rates and latency; live follow. |

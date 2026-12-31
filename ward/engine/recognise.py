@@ -59,6 +59,9 @@ ARCFACE_RADIUS = 1.10
 # Beyond ~1.40, 0.45 (GATE_MAX) starts letting strangers in. Grey photos agree; real infrared faces and
 # a second person on the reference cameras are still to be measured.
 SFACE_RADIUS = 1.35
+# ":2" = colours in the right order and the radius above. Faces saved as plain "sface" were embedded with red
+# and blue swapped: both versions must refuse the other's store (password) rather than misread it.
+SFACE_STORE = "sface:2"
 SFACE_URL = ("https://github.com/opencv/opencv_zoo/raw/ba91a3b91d00d76e86540d4013f944bd6b514e39/"
              "models/face_recognition_sface/face_recognition_sface_2021dec.onnx")
 SFACE_SHA256 = "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79"
@@ -80,6 +83,18 @@ LICENCE_NOTE = ("insightface model packs are provided for non-commercial researc
 # image-left mouth corner, image-right mouth corner (the standard insightface template)
 TEMPLATE = np.array([[38.2946, 51.6963], [73.5318, 51.5014], [56.0252, 71.7366],
                      [41.5493, 92.3655], [70.7299, 92.2041]], dtype=np.float32)
+
+
+def store_name(kind: str) -> str:
+    """The embedding space `kind` writes into a face store, without loading its model."""
+    if kind == "arcface":
+        return f"arcface:{installed_variant() or 'unknown'}"
+    return SFACE_STORE if kind == "sface" else DLIB_NAME
+
+
+def scale_of(name: str) -> float:
+    """Distance scale of an embedding space, by recogniser ("sface") or store name ("arcface:mbf")."""
+    return scale_factor(ARCFACE_RADIUS if name.startswith("arcface") else SFACE_RADIUS if name.startswith("sface") else DLIB_RADIUS)
 
 
 def available() -> bool:
@@ -146,7 +161,7 @@ class SFace:
         self.rec = cv2.FaceRecognizerSF.create(str(path), "", bid, tid)
         self.dim = 128
         self.radius = SFACE_RADIUS
-        self.store_name = "sface"
+        self.store_name = SFACE_STORE
 
     def embed_aligned(self, crop112_rgb: np.ndarray) -> np.ndarray:
         # feature() takes BGR, as cv2.imread gives it, and swaps the channels itself

@@ -133,6 +133,10 @@ def collect(user: str | None = None, cfg: dict | None = None, probe_cameras: boo
         sec.items.append(Item("ok" if recognise.available() else "fail",
                               f"Recogniser: ArcFace {recognise.installed_variant() or ''}".strip() if recognise.available() else "The ArcFace recogniser is not installed",
                               None if recognise.available() else ["recogniser", "install", "-y"], "" if recognise.available() else "Install", "" if recognise.available() else "Without it Ward cannot recognise anyone."))
+    elif rk == "sface":
+        ok = recognise.sface_available()
+        sec.items.append(Item("info" if ok else "fail", "Recogniser: SFace" if ok else "The SFace recogniser is not installed",
+                              None if ok else ["recogniser", "install", "sface", "-y"], "" if ok else "Install", "" if ok else "Without it Ward cannot recognise anyone."))
     else:
         dlib_ok = det.dlib is not None
         # dlib missing = recogniser=dlib has no embedder (fails at the first embedding): a real problem, not a note
@@ -184,7 +188,7 @@ def collect(user: str | None = None, cfg: dict | None = None, probe_cameras: boo
     sec = Section("faces", "Faces"); S.append(sec)
     from .engine import store as storemod
     try:
-        st = storemod.load(user, recognise.DLIB_NAME if rk != "arcface" else f"arcface:{recognise.installed_variant() or 'unknown'}")
+        st = storemod.load(user, recognise.store_name(rk))
         if not st.models:
             sec.items.append(Item("fail", f"No face registered for {user}", ["enroll"], "Register"))
         else:
@@ -228,7 +232,7 @@ def collect(user: str | None = None, cfg: dict | None = None, probe_cameras: boo
         if human and human != user:
             sec.items.append(Item("info", f"sudo and login look for {human}, who is logged in"))
         try:
-            hstore = storemod.load(human, recognise.DLIB_NAME if rk != "arcface" else f"arcface:{recognise.installed_variant() or 'unknown'}")
+            hstore = storemod.load(human, recognise.store_name(rk))
             if not hstore.models:
                 sec.items.append(Item("warn", f"Face unlock is on, but {human} has no registered face",
                                       ["enroll", "--fresh"], "Register", "Login and sudo ask for the password until a face is registered."))

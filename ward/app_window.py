@@ -25,7 +25,7 @@ from .app import (  # noqa: E402,F401
 )
 from .engine import config as cfgmod, pam as pammod, policy as polmod  # noqa: E402,F401
 from . import appsettings as sets, peopleview as pv  # noqa: E402
-from .setupflow import RECOGNISERS, STAGES, SetupFlow, advanced_parts, daemon_note, photo_check_warning  # noqa: E402
+from .setupflow import RECOGNISERS, SFACE_MB, STAGES, SetupFlow, advanced_parts, daemon_note, photo_check_warning  # noqa: E402
 
 ROOT = os.geteuid() == 0
 
@@ -420,9 +420,10 @@ class App(Adw.Application):
         can't read on stdin), or spawning the interactive terminal setup inside a console pane."""
         if fix[:2] == ["recogniser", "install"]:
             # the model download alone leaves config on the missing recogniser (unlock still broken while
-            # the page reports "ready"): install, THEN switch the config to arcface so the embedder is live.
-            self.runner.run(["recogniser", "install", "-y"], True, None,
-                            on_done=lambda rc: (self.run_cmd(["recogniser", "use", "arcface"], people=True)
+            # the page reports "ready"): install, THEN switch the config to it so the embedder is live.
+            name = "sface" if "sface" in fix else "arcface"
+            self.runner.run(fix if "-y" in fix else [*fix, "-y"], True, None,
+                            on_done=lambda rc: (self.run_cmd(["recogniser", "use", name], people=True)
                                                 if rc == 0 else self.refresh()))
             return
         if fix[:2] == ["keyring", "enable"]:
@@ -688,8 +689,8 @@ class App(Adw.Application):
             cfg = cfgmod.load()
             rep.update(cfg=cfg, profile=health.profile_of(cfg))
             rk = cfg["recognition"].get("recogniser", "dlib")
-            if rk in ("arcface", "dlib"):
-                rep["embedder_ok"] = self._adv_recognisers()[rk == "dlib"]
+            if rk in RECOGNISERS:
+                rep["embedder_ok"] = self._adv_recognisers()[rk]
         except Exception:
             pass
         try:
@@ -1026,7 +1027,7 @@ class App(Adw.Application):
         other = history.saved_for(rep, self.people, rows)
         if other:
             known = False
-            self._saved_for_other(p, rep, other)
+            self._saved_for_other(p, rep, other, history.saved_store(rep, self.people, rows))
         setup = known is False or (not on and known is None)
         if setup and not other:                                    # not set up yet → lead straight into the guided wizard
             g = self._group(p, "Get started", "Nobody is registered yet, so every prompt asks for the password." if on else
@@ -1057,13 +1058,22 @@ class App(Adw.Application):
         self._overview_places(p, rep, rows, on, known, now)
         self._overview_todo(p, rep, on, setup)
 
-    def _saved_for_other(self, p, rep, other):
+    def _saved_for_other(self, p, rep, other, saved):
         """Faces are saved, but the recogniser in use cannot read them: going back needs no new registration."""
+        from .engine import recognise
         now, was = RECOGNISERS.get(rep.get("recogniser"), "the new recogniser"), RECOGNISERS[other]
-        g = self._group(p, "Your face needs a decision", f"Your face was saved for {was}, and Ward now uses {now}, which cannot read it. "
-                        "Until you choose, every prompt asks for the password.")
-        arcface, dlib = self._adv_recognisers()
-        if {"arcface": arcface, "dlib": dlib}.get(other):
+        # only when that recogniser, in the version installed now, really reads the saved faces
+        back = other != rep.get("recogniser") and self._adv_recognisers().get(other) and saved == recognise.store_name(other)
+        if other == rep.get("recogniser"):
+            g = self._group(p, "Register your face again", f"Your face was saved with another version of {now}, which this one cannot read. "
+                            "Until then, every prompt asks for the password.")
+        elif not back:
+            g = self._group(p, "Register your face again", f"Your face was saved for {was}, and Ward now uses {now}, which cannot read it. "
+                            "Until then, every prompt asks for the password.")
+        else:
+            g = self._group(p, "Your face needs a decision", f"Your face was saved for {was}, and Ward now uses {now}, which cannot read it. "
+                            "Until you choose, every prompt asks for the password.")
+        if back:
             self._row(g, f"Go back to {was}", "Your saved face works again right away", "edit-undo-symbolic", f"Use {was}",
                       lambda: self._quiet_cmd(["recogniser", "use", other], f"Ward uses {was} again", people=True), style="suggested-action")
         self._row(g, f"Keep {now}", "Register again. This replaces the saved face", "avatar-default-symbolic", "Register",
@@ -1143,7 +1153,7 @@ class App(Adw.Application):
         had_focus = focus is not None and focus.is_ancestor(p)
         self._clear(p)
         if other:
-            self._saved_for_other(p, rep, other); return
+            self._saved_for_other(p, rep, other, history.saved_store(rep, self.people, history.of_user(rep["rows"], user))); return
         if people is None:
             g = self._group(p, "Who can unlock this login", "Face data can only be read by an administrator.")
             self._row(g, "See who is registered", "Asks for the administrator password", "changes-prevent-symbolic", "Show people",
@@ -1652,7 +1662,7 @@ class App(Adw.Application):
         p = self.pages["advanced"]; self._clear(p)
         opened = self.__dict__.setdefault("_adv_open", set())        # survives the re-render after a command
         g = self._group(p, "Parts of Ward", "Open a part to test it or change it.")
-        for part in advanced_parts(rep, *self._adv_recognisers()):
+        for part in advanced_parts(rep, **self._adv_recognisers()):
             if not part["rows"]:
                 self._row(g, part["title"], part["state"], part["icon"]); continue
             ex = self._adv_expander(g, part["key"], part["title"], part["state"], part["icon"], opened)
@@ -1678,12 +1688,12 @@ class App(Adw.Application):
                   self.start_setup_wizard, style="")
 
     def _adv_recognisers(self):
-        """(ArcFace installed, dlib installed)"""
+        """{recogniser: is it installed}"""
         try:
             from .engine import detect, recognise
-            return recognise.available(), detect.dlib is not None
+            return {"arcface": recognise.available(), "dlib": detect.dlib is not None, "sface": recognise.sface_available()}
         except Exception:
-            return False, True
+            return {"arcface": False, "dlib": True, "sface": False}
 
     def _adv_expander(self, group, key, title, state, icon, opened):
         ex = Adw.ExpanderRow(title=GLib.markup_escape_text(title), subtitle=GLib.markup_escape_text(state))
@@ -1711,7 +1721,7 @@ class App(Adw.Application):
             self._row(inside, row["title"], row["sub"], suffix=sw).set_activatable_widget(sw)
             return
         act = {"cameras": lambda: self.run_cmd(["setup", "--cameras-only"]), "emitter": self._adv_test_light}.get(rid) \
-            or (lambda: self._adv_recogniser("arcface" if rid == "install" else rid, switching=rid != "install"))
+            or (lambda: self._adv_recogniser({"install": "arcface", "install-sface": "sface"}.get(rid, rid), switching=not rid.startswith("install")))
         r = self._row(inside, row["title"], row["sub"], None, row["label"], act, style="")
         r.set_sensitive(not row.get("off"))
 
@@ -1736,11 +1746,12 @@ class App(Adw.Application):
         """Install (if needed) and use a recogniser, after saying what it costs."""
         if self._adv_busy():
             return
-        fetch = name == "arcface" and not self._adv_recognisers()[0]
+        fetch = name != "dlib" and not self._adv_recognisers()[name]
         body = ("Faces registered so far stop working. Everyone must register again, and until then Ward asks for passwords. "
                 if switching else "")
         if fetch:
-            body += "ArcFace is downloaded first, about 16 MB. Its licence allows non-commercial use only."
+            body += ("ArcFace is downloaded first, about 16 MB. Its licence allows non-commercial use only." if name == "arcface" else
+                     f"SFace is downloaded first, about {SFACE_MB} MB.")
 
         def used(rc):
             if rc == 0 and switching:
@@ -1755,7 +1766,7 @@ class App(Adw.Application):
                 self.refresh()
         self.confirm(f"Switch to {RECOGNISERS[name]}?" if switching else f"Install {RECOGNISERS[name]}?", body.strip(),
                      ("Download and switch" if fetch else "Switch") if switching else "Download",
-                     lambda: self.runner.run(["recogniser", "install", "-y"], on_done=use) if fetch else use(), destructive=False)
+                     lambda: self.runner.run(["recogniser", "install", *(["sface"] if name == "sface" else []), "-y"], on_done=use) if fetch else use(), destructive=False)
 
     def keyring_enable(self):
         self.ask_text("Unlock saved passwords after a face login",

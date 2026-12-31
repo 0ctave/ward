@@ -131,8 +131,9 @@ class State(unittest.TestCase):
         self.assertEqual(f(rep("arcface"), None, [bad, row()]), "")                        # it has worked since
         self.assertEqual(f(rep("dlib"), None, [bad]), "")                                  # already switched back
         self.assertEqual(f(rep("arcface"), [{"owner": True, "models": {"ir": 4}}], [bad]), "")   # registered again
-        self.assertEqual(f(rep("arcface", saved_for="arcface:r50"), None, []), "")         # same recogniser, other variant
+        self.assertEqual(f(rep("sface", saved_for="sface"), None, []), "sface")            # same recogniser, older version
         self.assertEqual(f(rep("dlib", saved_for="arcface:mbf"), None, []), "arcface")
+        self.assertEqual(history.saved_store(rep("dlib", saved_for="arcface:mbf"), None, []), "arcface:mbf")
 
     def test_log_problem(self):
         p = Path(tempfile.mkdtemp()) / "log"

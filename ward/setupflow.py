@@ -14,6 +14,7 @@ from .app import setup_steps
 STAGES = ("Prepare", "Your face", "Turn on")
 CAMERAS = {"A": "Infrared and colour", "B": "Infrared only", "C": "Colour only"}
 RECOGNISERS = {"dlib": "dlib", "arcface": "ArcFace", "sface": "SFace"}
+SFACE_MB = 37                            # recognise.SFACE_SIZE_MB, without loading OpenCV here (tested)
 PASSWORD_NOTE = "Your password always works, during setup and after it."
 LICENCE_URL = "https://github.com/deepinsight/insightface#license"
 SEE_OUTPUT = "The command output says why."
@@ -252,10 +253,11 @@ class SetupFlow:
     def _prepare(self) -> dict:
         v: dict = {"rows": [self._row(s) for s in self.steps if s["stage"] == 0], "end": [("next", "Register your face", True)]}
         states = {s["key"]: self.state(s["key"]) for s in self.steps if s["stage"] == 0}
+        sface = self.step("recogniser").get("model") == "sface"
         if self.running:
             body = {"cameras": "Ward is looking for the cameras. If it asks for an administrator password, type it to go on.",
                     "emitter": "Ward is testing the infrared light, which lets it see you in the dark. You have nothing to press.",
-                    "recogniser": "Ward is downloading ArcFace, about 16 MB.",
+                    "recogniser": f"Ward is downloading SFace, about {SFACE_MB} MB." if sface else "Ward is downloading ArcFace, about 16 MB.",
                     "antispoof": "Ward is turning on the extra check against photos.",
                     "people": "Ward is checking whether your face is already registered."}.get(self.running, "")
             still = self.running in ("cameras", "emitter")
@@ -270,6 +272,10 @@ class SetupFlow:
         if states["recogniser"] == "failed":
             return {**v, "icon": "avatar-default-symbolic", "tone": "error", "title": "The face recogniser could not be installed",
                     "body": self.why["recogniser"], "end": [("download", "Try again", True)]}
+        if states["cameras"] == "ok" and not states["recogniser"] and sface:
+            return {**v, "icon": "avatar-default-symbolic", "title": "The face recogniser is missing",
+                    "body": f"Ward is set to SFace, but it is not installed. Ward can download it, about {SFACE_MB} MB.",
+                    "end": [("download", "Download SFace", True)]}
         if states["cameras"] == "ok" and not states["recogniser"]:
             return {**v, "icon": "avatar-default-symbolic", "title": "Ward needs a face recogniser",
                     "body": "This computer has none. Ward can download ArcFace, about 16 MB. Its licence allows non-commercial use only.",
@@ -366,10 +372,10 @@ class SetupFlow:
 
 
 # ---------------------------------------------------------------- Advanced ----
-def advanced_parts(report: dict, arcface: bool = False, dlib: bool = True) -> list[dict]:
+def advanced_parts(report: dict, arcface: bool = False, dlib: bool = True, sface: bool = False) -> list[dict]:
     """The parts of Ward, each {key, title, icon, state, rows}. A row is {id, title, sub, label} for a
     button or {id, title, sub, on} for a switch; `off` = why it cannot be used. No rows = nothing to
-    open. `arcface` / `dlib` = is that recogniser installed."""
+    open. `arcface` / `dlib` / `sface` = is that recogniser installed."""
     cfg = report.get("cfg") or {}
     live, profile = cfg.get("liveness", {}), report.get("profile")
     has_ir, has_rgb = profile in ("A", "B"), profile in ("A", "C")
@@ -411,9 +417,14 @@ def advanced_parts(report: dict, arcface: bool = False, dlib: bool = True) -> li
             "state": RECOGNISERS.get(rk, rk) + (". Not installed, so face unlock cannot work" if report.get("embedder_ok") is False else ""), "rows": []}
     if report.get("embedder_ok") is False and rk == "arcface":
         part["rows"].append({"id": "install", "title": "Install ArcFace", "sub": "Downloads about 16 MB, for non-commercial use", "label": "Install…"})
+    if report.get("embedder_ok") is False and rk == "sface":
+        part["rows"].append({"id": "install-sface", "title": "Install SFace", "sub": f"Downloads about {SFACE_MB} MB", "label": "Install…"})
+    if rk != "sface":
+        part["rows"].append({"id": "sface", "title": "Use SFace instead", "label": "Switch…",
+                             "sub": "Everyone must register again afterwards" + ("" if sface else f". Downloads about {SFACE_MB} MB")})
     if rk != "arcface":
         part["rows"].append({"id": "arcface", "title": "Use ArcFace instead", "label": "Switch…",
-                             "sub": "Everyone must register again afterwards" + ("" if arcface else ". Downloads about 16 MB")})
+                             "sub": "Everyone must register again afterwards" + ("" if arcface else ". Downloads about 16 MB, for non-commercial use")})
     if rk != "dlib":
         part["rows"].append({"id": "dlib", "title": "Use dlib instead", "label": "Switch…",
                              "sub": "Everyone must register again afterwards" if dlib else "dlib is not installed on this computer",

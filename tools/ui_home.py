@@ -109,7 +109,7 @@ def page(key, rep, people=None, unreadable=False, narrow=False, legacy=False):
 GOOD = {}
 def _other(page_key):
     """Saved with dlib, then switched to ArcFace: the store cannot be used, nobody is unregistered."""
-    App._adv_recognisers = lambda self: (True, True)
+    App._adv_recognisers = lambda self: {"arcface": True, "dlib": True, "sface": False}
     return page(page_key, dict(report(rows(), enrolled=False), recogniser="arcface", saved_for="dlib_face_recognition_resnet_model_v1", root=True), people=None)
 
 

@@ -83,6 +83,20 @@ def apply(p: Profile | None = None) -> int:
     return n
 
 
+def one_omp_thread() -> bool:
+    """dlib's maths library splits many tiny jobs over every core with OpenMP, and the threads mostly
+    wait for each other. One thread for the calling thread's work from here on; False when there is no OpenMP."""
+    import ctypes
+    try:
+        with open("/proc/self/maps") as f:
+            libs = {ln.split(None, 5)[-1].strip() for ln in f if any(x in ln for x in ("libgomp", "libomp", "libiomp"))}
+        for lib in libs:
+            ctypes.CDLL(lib).omp_set_num_threads(1)
+        return bool(libs)
+    except (OSError, AttributeError):
+        return False
+
+
 def dnn_target(accel: str, p: Profile | None = None) -> tuple[int, int]:
     """(backend, target) for OpenCV DNN models. 'opencl' only if the runtime is actually there;
     the OpenCL probe runs only when opencl is requested."""

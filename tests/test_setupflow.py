@@ -74,6 +74,10 @@ class Prepare(unittest.TestCase):
         f.finish("recogniser", 1, "install failed")
         self.assertEqual(f.next_check(), ""); self.assertEqual(ids(f.view()), ["download"])
 
+    def test_a_missing_sface_is_put_back(self):
+        v = sf.SetupFlow(rep(embedder_ok=False, recogniser="sface")).view()
+        self.assertEqual(v["end"][0][1], "Download SFace"); self.assertNotIn("ArcFace", v["body"]); self.assertNotIn("link", v)
+
     def test_photo_check_is_offered_never_forced(self):
         f = sf.SetupFlow(rep("C", antispoof=False), [])
         self.assertEqual(f.next_check(), ""); self.assertTrue(f.prepared())
@@ -225,12 +229,16 @@ class Advanced(unittest.TestCase):
         self.assertEqual(self.parts(rep(sections=broken))["antispoof"]["rows"], [])
 
     def test_recogniser_choices(self):
-        r = rep(); self.assertEqual([x["id"] for x in self.parts(r)["recogniser"]["rows"]], ["arcface"])
+        r = rep(); self.assertEqual([x["id"] for x in self.parts(r)["recogniser"]["rows"]], ["sface", "arcface"])
         r["cfg"]["recognition"]["recogniser"] = "arcface"
-        row, = self.parts(r, arcface=True, dlib=False)["recogniser"]["rows"]
+        _sface, row = self.parts(r, arcface=True, dlib=False)["recogniser"]["rows"]
         self.assertEqual(row["id"], "dlib"); self.assertTrue(row["off"])         # cannot switch to what is not installed
         r["embedder_ok"] = False
-        self.assertEqual([x["id"] for x in self.parts(r)["recogniser"]["rows"]], ["install", "dlib"])
+        self.assertEqual([x["id"] for x in self.parts(r)["recogniser"]["rows"]], ["install", "sface", "dlib"])
+        r["cfg"]["recognition"]["recogniser"] = "sface"
+        self.assertEqual([x["id"] for x in self.parts(r)["recogniser"]["rows"]], ["install-sface", "arcface", "dlib"])
+        from ward.engine import recognise
+        self.assertEqual(sf.SFACE_MB, recognise.SFACE_SIZE_MB)
 
     def test_photo_check_warning_names_what_it_exposes(self):
         self.assertIn("picture of you", sf.photo_check_warning(rep()))

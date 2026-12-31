@@ -1,0 +1,1 @@
+- SFace can be chosen in the app (Advanced → Face recogniser); the app and `ward doctor` no longer check its faces as if they were dlib ones. Faces saved with an earlier SFace are refused: register again

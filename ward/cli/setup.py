@@ -79,7 +79,17 @@ def cmd_setup(args) -> int:
     else:
         cfg["recognition"]["detector"], cfg["recognition"]["max_height"] = "hog", 320
         ui.warn("YuNet model missing — falling back to dlib HOG (frontal faces only)")
-    if recognise.available():
+    if cfg["recognition"].get("recogniser") == "sface":
+        if recognise.sface_available():
+            ui.ok("SFace installed; recogniser = sface")
+        else:
+            ui.warn("the recogniser is SFace, but its model is not installed: face unlock cannot work without it")
+            if ui.confirm(f"Download SFace ({recognise.SFACE_SIZE_MB} MB)?", default=True):
+                try:
+                    recognise.install("sface", say=ui.info); ui.ok("SFace installed")
+                except Exception as e:
+                    ui.warn(f"install failed ({e}); try again: sudo ward recogniser install sface")
+    elif recognise.available():
         ui.ok(f"ArcFace {recognise.installed_variant()} installed; recogniser = {cfg['recognition'].get('recogniser', 'dlib')}")
     else:
         try:

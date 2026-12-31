@@ -198,16 +198,11 @@ def cmd_keyring(args) -> int:
 # ------------------------------------------------------------- recogniser ----
 def _recogniser_name(cfg: dict) -> str:
     from ..engine import recognise
-    kind = cfg["recognition"].get("recogniser", "dlib")
-    if kind == "arcface":
-        return f"arcface:{recognise.installed_variant() or 'unknown'}"
-    if kind == "sface":
-        return "sface"
-    return recognise.DLIB_NAME
+    return recognise.store_name(cfg["recognition"].get("recogniser", "dlib"))
 
 
 def cmd_recogniser(args) -> int:
-    """status | install [mbf|r50|sface] | use dlib|arcface|sface — the embedding network (DESIGN.md §6.4a)."""
+    """status | install [mbf|r50|sface] | use dlib|arcface|sface | compare [NAME] — the embedding network (DESIGN.md §6.4a)."""
     from ..engine import recognise
     cfg = cfgmod.load()
     if args.action == "status":
@@ -220,7 +215,11 @@ def cmd_recogniser(args) -> int:
                 f"(128-d, {recognise.SFACE_SIZE_MB} MB, Apache-2.0) ({recognise.SFACE_MODEL})")
         return 0
     need_root("recogniser")
+    if args.action == "compare":
+        from .. import compare
+        return compare.main(args.variant, args.forget, args.yes)
     if args.action == "install":
+        args.variant = args.variant or "mbf"
         if args.variant == "sface":
             if not args.yes and not ui.confirm(f"Download SFace ({recognise.SFACE_SIZE_MB} MB, Apache-2.0)?", default=True):
                 return 1
@@ -244,6 +243,8 @@ def cmd_recogniser(args) -> int:
             ui.tip("switch with: sudo ward recogniser use arcface   (then re-enroll: models from another recogniser cannot be compared)")
         return 0
     if args.action == "use":
+        if args.variant not in ("dlib", "arcface", "sface"):
+            ui.fail("say which one: sudo ward recogniser use dlib | arcface | sface"); return 1
         if args.variant == "arcface" and not recognise.available():
             ui.fail("ArcFace is not installed"); ui.tip("sudo ward recogniser install"); return 1
         if args.variant == "sface" and not recognise.sface_available():

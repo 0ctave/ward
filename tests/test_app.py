@@ -229,6 +229,8 @@ class SetupWizard(unittest.TestCase):
         self.assertEqual(none.get("argv"), ["recogniser", "install", "-y"])
         self.assertEqual(none.get("then_argv"), ["recogniser", "use", "arcface"])
         self.assertFalse(none.get("satisfied"))
+        gone = next(s for s in setup_steps({"profile": "A", "embedder_ok": False, "recogniser": "sface"}) if s["key"] == "recogniser")
+        self.assertEqual((gone["argv"][2], gone["then_argv"][2]), ("sface", "sface"))      # put back what was chosen, not ArcFace
         ok = next(s for s in setup_steps({"profile": "A", "embedder_ok": True, "recogniser": "arcface"}) if s["key"] == "recogniser")
         self.assertTrue(ok.get("satisfied")); self.assertNotIn("argv", ok)
         unknown = next(s for s in setup_steps({"profile": "A"}) if s["key"] == "recogniser")

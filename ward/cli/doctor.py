@@ -156,7 +156,7 @@ def cmd_doctor(args) -> int:
         ui.fail(f"recogniser = dlib but ward's runtime ({sys.executable}) cannot import dlib — unlock would fail"); problems += 1
         ui.tip("switch with `sudo ward recogniser use arcface`, or provide python3-dlib to ward's interpreter")
     else:
-        ui.warn(f"dlib not importable in ward's runtime: the dlib recogniser is unavailable (ArcFace + YuNet in use)")
+        ui.warn(f"dlib not importable in ward's runtime: the dlib recogniser is unavailable ({'SFace' if reco == 'sface' else 'ArcFace'} + YuNet in use)")
         ui.tip(__import__("ward.distro", fromlist=["hint"]).hint("dlib"))
     # source/pip-install caveat only: warn about a shadowing PATH python iff ward is ACTUALLY running
     # under it (sys.executable == the PATH python3) and it lacks dlib — never for a pinned wrapper.
@@ -180,6 +180,11 @@ def cmd_doctor(args) -> int:
             ui.ok(f"recogniser: ArcFace {recognise.installed_variant()} via OpenCV DNN (512-d; distances scaled to dlib units ×{recognise.scale_factor(recognise.ARCFACE_RADIUS):.2f})")
         else:
             ui.fail("recogniser = arcface but the model is not installed"); ui.tip("sudo ward recogniser install"); problems += 1
+    elif rk == "sface":
+        if recognise.sface_available():
+            ui.ok(f"recogniser: SFace via OpenCV (128-d; distances scaled to dlib units ×{recognise.scale_factor(recognise.SFACE_RADIUS):.2f})")
+        else:
+            ui.fail("recogniser = sface but the model is not installed"); ui.tip("sudo ward recogniser install sface"); problems += 1
     else:
         ui.info("recogniser: dlib ResNet (128-d, trained on colour photos)" + ("" if not recognise.available() else " — ArcFace is installed; `sudo ward recogniser use arcface` + re-enroll to switch"))
     ui.info(f"recognition: certainty={rec['certainty']} rgb_certainty={rec['rgb_certainty']} fusion_frames={rec['fusion_frames']} detector={rec['detector']}@{rec['max_height']}")
@@ -222,7 +227,7 @@ def cmd_doctor(args) -> int:
         else:
             ui.tip("RGB-only: without the anti-spoof model, either nod at the camera, or accept recognition alone: sudo ward tune liveness.require_liveness_when_available false")
     try:
-        st = storemod.load(user, recognise.DLIB_NAME if rk != "arcface" else f"arcface:{recognise.installed_variant() or 'unknown'}")
+        st = storemod.load(user, recognise.store_name(rk))
         if not st.models:
             ui.fail(f"no face registered for {user}"); ui.tip("sudo ward enroll"); problems += 1
         else:

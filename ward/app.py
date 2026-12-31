@@ -69,7 +69,11 @@ def setup_steps(report: dict) -> list[dict]:
     # A working embedder must exist before Register, or the first frame fails to embed. On distros
     # without python3-dlib (Fedora/Ubuntu/Debian) steer to the ArcFace model — mirrors
     # cli.setup.cmd_setup step 3. embedder_ok comes from health.collect; None (unknown) → assume ok.
-    if report.get("embedder_ok") is False:
+    if report.get("embedder_ok") is False and report.get("recogniser") == "sface":     # chosen earlier: put it back, never swap it
+        steps.append({"key": "recogniser", "stage": 0, "title": "Face recogniser", "run_label": "Download SFace", "model": "sface",
+                      "desc": "SFace is chosen but not installed. Ward can download it.",
+                      "argv": ["recogniser", "install", "sface", "-y"], "then_argv": ["recogniser", "use", "sface"]})
+    elif report.get("embedder_ok") is False:
         steps.append({"key": "recogniser", "stage": 0, "title": "Face recogniser", "run_label": "Download ArcFace",
                       "desc": "None is installed. Ward can download ArcFace, for non-commercial use.",
                       "argv": ["recogniser", "install", "-y"], "then_argv": ["recogniser", "use", "arcface"]})

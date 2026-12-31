@@ -1,0 +1,1 @@
+- `ward recogniser compare NAME`: compares dlib, SFace and ArcFace on your own cameras, infrared included, and keeps only measurements, never pictures

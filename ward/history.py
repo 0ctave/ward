@@ -129,17 +129,26 @@ def registered(rep: dict, people: list | None, rows: list[dict]) -> bool | None:
     return None
 
 
-def saved_for(rep: dict, people: list | None, rows: list[dict]) -> str:
-    """"dlib" | "arcface" | "sface" when faces are saved, but for that recogniser and not the one in use; else "".
-    Without root the store is private: then the newest attempt says it, as the engine logged it."""
+def saved_store(rep: dict, people: list | None, rows: list[dict]) -> str:
+    """The full name ("arcface:mbf") of what the saved faces were made with, when the recogniser in use
+    cannot read them; else "". Without root the store is private: then the newest attempt says it, as the engine logged it."""
     if any(x.get("models") for x in people or ()) or rep.get("identities"):
         return ""
     have = rep.get("saved_for") or ""
     if not have and rows and rows[-1].get("reason") == "store":
-        m = re.search(r"written with recogniser (\S+), config", rows[-1].get("detail") or "")
-        have = m.group(1) if m else ""
-    key = next((k for k in ("dlib", "arcface", "sface") if have.startswith(k)), "")
-    return key if key != rep.get("recogniser", "dlib") else ""       # same kind, other variant: switching back is no cure
+        m = re.search(r"written with recogniser (\S+), config now uses ([^\s;]+)", rows[-1].get("detail") or "")
+        have = m.group(1) if m and _kind(m.group(2)) == rep.get("recogniser", "dlib") else ""        # not when it was switched since
+    return have
+
+
+def _kind(name: str) -> str:
+    return next((k for k in ("dlib", "arcface", "sface") if name.startswith(k)), "")
+
+
+def saved_for(rep: dict, people: list | None, rows: list[dict]) -> str:
+    """"dlib" | "arcface" | "sface": the recogniser behind `saved_store`, else "".
+    It can be the one in use: then the faces were saved with another version of it."""
+    return _kind(saved_store(rep, people, rows))
 
 
 # ---- words -----------------------------------------------------------------------------------
