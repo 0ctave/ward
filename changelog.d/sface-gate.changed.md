@@ -1,0 +1,1 @@
+- SFace's distances are now scaled from a measurement instead of OpenCV's suggested threshold, which made Ward's normal unlock limit reject the right person far too often; recalibrate or enrol again if you use SFace

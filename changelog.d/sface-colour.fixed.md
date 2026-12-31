@@ -1,0 +1,1 @@
+- SFace now gets its colours in the right order (red and blue were swapped), so on colour photos it misses the right person about a third less often at strict settings; if you enrolled with SFace, enrol again (`sudo ward enroll --fresh`)

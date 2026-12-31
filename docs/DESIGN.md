@@ -256,6 +256,7 @@ Drop frames that are dark (below threshold), blown out (p95 > 250), blurred (Lap
 |---|---|---|---|---|---|
 | `dlib` (default) | ResNet-34, distro `dlib-models` | 128 | 30 ms | colour photos | 0.6 (99.38 % LFW) |
 | `arcface` | insightface `w600k_mbf` (MobileFaceNet) or `w600k_r50` (ResNet-50), OpenCV DNN | 512 | 5 ms / 57 ms | WebFace600K, ArcFace margin | ≈ cos 0.40 → 1.10 Euclidean (provisional) |
+| `sface` | OpenCV Zoo SFace (MobileFaceNet, Apache-2.0), OpenCV `FaceRecognizerSF` | 128 | 14 ms (4 threads) / 33 ms (1) | not documented by the publisher | 1.35 Euclidean (measured on LFW; infrared pending) |
 
 **Why ArcFace.** Additive-angular-margin training produces far tighter identity clusters than dlib's metric loss: on IJB-C, r50 reaches ≈ 95 % TAR at FAR 1e-4, the regime a Windows-Hello-class false-accept target (1 : 100 000) lives in, where dlib's model was never characterised. It is what makes a look-alike land well outside the gate instead of near it.
 
